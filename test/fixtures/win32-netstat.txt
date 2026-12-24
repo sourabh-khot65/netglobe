@@ -1,0 +1,16 @@
+
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1108
+  TCP    192.168.1.5:50123      203.0.113.34:443       ESTABLISHED     4321
+  TCP    192.168.1.5:50124      198.51.100.7:443       TIME_WAIT       0
+  TCP    192.168.1.5:50125      203.0.113.35:80        SYN_SENT        4321
+  TCP    127.0.0.1:49670        127.0.0.1:49671        ESTABLISHED     5120
+  TCP    [::]:135               [::]:0                 LISTENING       1108
+  TCP    [2001:db8::1]:50126    [2001:db8:ffff::2]:443 ESTABLISHED     4321
+  TCP    [fe80::1%12]:50127     [fe80::2%12]:445       ESTABLISHED     4
+  TCP    192.168.1.5:50128      203.0.113.36:443       HERGESTELLT     4321
+  UDP    0.0.0.0:5353           *:*                                    2222
+  UDP    [::]:5353              *:*                                    2222
+  nonsense row
