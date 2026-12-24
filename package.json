@@ -1,0 +1,31 @@
+{
+  "name": "netglobe",
+  "version": "0.1.0",
+  "description": "See where your device's network traffic goes, live, on a globe. Runs locally.",
+  "type": "module",
+  "bin": {
+    "netglobe": "bin/netglobe.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "public",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node bin/netglobe.js",
+    "test": "node --test",
+    "vendor": "node scripts/vendor.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "maxmind": "5.1.1"
+  },
+  "devDependencies": {
+    "globe.gl": "2.46.2"
+  }
+}
