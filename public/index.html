@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>netglobe</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="globe"></div>
+
+  <main id="ui">
+    <header id="top" class="panel">
+      <p class="brand"><strong>netglobe</strong><span id="live">Connecting</span></p>
+      <dl id="stats">
+        <div><dt>Visible connections</dt><dd><b id="stat-connections">0</b></dd></div>
+        <div><dt>Countries</dt><dd><b id="stat-countries">0</b></dd></div>
+        <div class="down"><dt>Download</dt><dd>↓ <b id="stat-down">0</b> <span id="unit-down">B/s</span></dd></div>
+        <div class="up"><dt>Upload</dt><dd>↑ <b id="stat-up">0</b> <span id="unit-up">B/s</span></dd></div>
+      </dl>
+    </header>
+
+    <div id="banners" role="status" aria-live="polite"></div>
+
+    <section id="left" aria-label="Traffic summary">
+      <article class="panel">
+        <h2>Throughput <small>last 60 seconds</small></h2>
+        <canvas id="chart" role="img" aria-label="Download and upload speed over the last 60 seconds"></canvas>
+        <p id="chart-note" class="quiet"></p>
+      </article>
+      <article class="panel">
+        <h2>Top destinations <small id="destinations-by"></small></h2>
+        <ol id="destinations" class="bars"></ol>
+      </article>
+      <article class="panel">
+        <h2>By service <small>connections</small></h2>
+        <div id="services" class="segments"></div>
+        <ul id="services-key" class="segments-key"></ul>
+      </article>
+      <article class="panel">
+        <h2>Top apps <small id="apps-by"></small></h2>
+        <ol id="apps" class="bars"></ol>
+      </article>
+    </section>
+
+    <section id="right" aria-label="Connections">
+      <article id="detail" class="panel" hidden>
+        <header>
+          <div>
+            <h2 id="d-app"></h2>
+            <p id="d-remote" class="mono"></p>
+          </div>
+          <span id="d-proto" class="mono"></span>
+          <button id="d-close" type="button" aria-label="Close details">Close</button>
+        </header>
+        <dl id="d-facts">
+          <div class="wide"><dt>This device</dt><dd id="d-local" class="mono"></dd></div>
+          <div class="wide"><dt>Remote</dt><dd id="d-peer" class="mono"></dd></div>
+          <div><dt>Service</dt><dd id="d-service"></dd></div>
+          <div><dt>Scope</dt><dd id="d-scope"></dd></div>
+          <div><dt>Place</dt><dd id="d-place"></dd></div>
+          <div><dt>Distance</dt><dd id="d-distance"></dd></div>
+          <div><dt>Received</dt><dd id="d-in" class="mono"></dd></div>
+          <div><dt>Sent</dt><dd id="d-out" class="mono"></dd></div>
+        </dl>
+        <ol id="d-states" aria-label="TCP state">
+          <li>SYN</li><li>ESTABLISHED</li><li>FIN</li><li>TIME-WAIT</li><li>CLOSED</li>
+        </ol>
+        <p id="d-note" class="quiet"></p>
+      </article>
+
+      <article id="connections" class="panel">
+        <header>
+          <h2>Connections <small id="panel-sub"></small></h2>
+          <input id="search" type="search" placeholder="Search app, address, place" aria-label="Search connections" autocomplete="off" spellcheck="false">
+          <div class="controls">
+            <div id="filters" class="chips" role="group" aria-label="Show">
+              <button type="button" data-filter="all" aria-pressed="true">All</button>
+              <button type="button" data-filter="tcp" aria-pressed="false">TCP</button>
+              <button type="button" data-filter="udp" aria-pressed="false">UDP</button>
+              <button type="button" data-filter="public" aria-pressed="false">Public</button>
+              <button type="button" data-filter="local" aria-pressed="false">Local</button>
+            </div>
+            <div id="sorts" class="chips" role="group" aria-label="Sort by">
+              <button type="button" data-sort="rate" aria-pressed="true">Rate</button>
+              <button type="button" data-sort="app" aria-pressed="false">App</button>
+            </div>
+          </div>
+        </header>
+        <p id="empty" class="quiet" hidden></p>
+        <div id="list"></div>
+      </article>
+    </section>
+
+    <section id="bottom" aria-label="Activity">
+      <article class="panel">
+        <h2>Activity <small>connections opening and closing</small></h2>
+        <ol id="feed"></ol>
+        <footer>
+          <span class="key"><i class="down"></i>↓ download, towards you</span>
+          <span class="key"><i class="up"></i>↑ upload, away from you</span>
+          <span class="credit"><a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a>. Locations are approximate.</span>
+          <span id="notes"></span>
+        </footer>
+      </article>
+    </section>
+  </main>
+
+  <script src="vendor/globe.gl.min.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
