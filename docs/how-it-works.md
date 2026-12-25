@@ -66,9 +66,10 @@ out at ten seconds.
   sockets, so only TCP appears there. On a non-English Windows the TCP states
   appear in the words `netstat` uses.
 
-The Windows reader has only been tested against sample output, not on a real
-Windows machine. If you run it there and it misreads something, a paste of
-`netstat -ano` in an issue is the most useful thing you can send.
+The Linux and Windows readers have only been tested against sample output,
+not on real machines. If you run one and it misreads something, a paste of
+the `ss` or `netstat -ano` output in an issue is the most useful thing you can
+send.
 
 ## What netglobe itself sends
 
