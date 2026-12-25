@@ -14,8 +14,12 @@
     <header id="top" class="panel">
       <p class="brand"><strong>netglobe</strong><span id="live">Connecting</span></p>
       <dl id="stats">
-        <div><dt>Visible connections</dt><dd><b id="stat-connections">0</b></dd></div>
+        <div class="hero">
+          <dt>Internet connections</dt>
+          <dd><b id="stat-connections">0</b><small>+ <b id="stat-local">0</b> local</small></dd>
+        </div>
         <div><dt>Countries</dt><dd><b id="stat-countries">0</b></dd></div>
+        <div><dt>Networks</dt><dd><b id="stat-networks">0</b></dd></div>
         <div class="down"><dt>Download</dt><dd>↓ <b id="stat-down">0</b> <span id="unit-down">B/s</span></dd></div>
         <div class="up"><dt>Upload</dt><dd>↑ <b id="stat-up">0</b> <span id="unit-up">B/s</span></dd></div>
       </dl>
@@ -23,24 +27,41 @@
 
     <div id="banners" role="status" aria-live="polite"></div>
 
-    <section id="left" aria-label="Traffic summary">
-      <article class="panel">
-        <h2>Throughput <small>last 60 seconds</small></h2>
-        <canvas id="chart" role="img" aria-label="Download and upload speed over the last 60 seconds"></canvas>
+    <aside id="dock" aria-label="Globe key and controls">
+      <ul id="legend">
+        <li class="rated"><i class="down"></i>Download</li>
+        <li class="rated"><i class="up"></i>Upload</li>
+        <li><i class="idle"></i><span id="legend-idle">Open, nothing moving</span></li>
+        <li><i class="lit"></i>Country in use</li>
+      </ul>
+      <div id="tools">
+        <button id="set-home" type="button" aria-pressed="false">Set my location</button>
+        <button id="toggle-panels" type="button" aria-pressed="false" aria-keyshortcuts="H"><span>Hide panels</span> <kbd>H</kbd></button>
+      </div>
+    </aside>
+
+    <section id="left" aria-label="Internet traffic summary">
+      <article id="throughput" class="panel">
+        <h2>Internet traffic <small id="chart-peak"></small></h2>
+        <p id="chart-now" class="mono">
+          <span class="down">↓ <b id="now-down">0 B/s</b></span>
+          <span class="up">↑ <b id="now-up">0 B/s</b></span>
+        </p>
+        <div class="chart"><canvas id="chart" role="img" aria-label="Internet download and upload speed over the last 60 seconds"></canvas></div>
         <p id="chart-note" class="quiet"></p>
       </article>
       <article class="panel">
-        <h2>Top destinations <small id="destinations-by"></small></h2>
-        <ol id="destinations" class="bars"></ol>
+        <h2>Top countries <small class="by"></small></h2>
+        <ol id="countries" class="bars" data-empty="No internet connections with a known place."></ol>
       </article>
       <article class="panel">
-        <h2>By service <small>connections</small></h2>
+        <h2>Top networks <small class="by"></small></h2>
+        <ol id="networks" class="bars" data-empty="No network owners known yet."></ol>
+      </article>
+      <article class="panel">
+        <h2>By service <small>internet connections</small></h2>
         <div id="services" class="segments"></div>
         <ul id="services-key" class="segments-key"></ul>
-      </article>
-      <article class="panel">
-        <h2>Top apps <small id="apps-by"></small></h2>
-        <ol id="apps" class="bars"></ol>
       </article>
     </section>
 
@@ -57,6 +78,7 @@
         <dl id="d-facts">
           <div class="wide"><dt>This device</dt><dd id="d-local" class="mono"></dd></div>
           <div class="wide"><dt>Remote</dt><dd id="d-peer" class="mono"></dd></div>
+          <div class="wide"><dt>Network</dt><dd id="d-org"></dd></div>
           <div><dt>Service</dt><dd id="d-service"></dd></div>
           <div><dt>Scope</dt><dd id="d-scope"></dd></div>
           <div><dt>Place</dt><dd id="d-place"></dd></div>
@@ -72,19 +94,22 @@
 
       <article id="connections" class="panel">
         <header>
-          <h2>Connections <small id="panel-sub"></small></h2>
-          <input id="search" type="search" placeholder="Search app, address, place" aria-label="Search connections" autocomplete="off" spellcheck="false">
+          <h2>Connections by app <small id="panel-sub"></small></h2>
+          <input id="search" type="search" placeholder="Search app, network, address, place" aria-label="Search connections" autocomplete="off" spellcheck="false">
+          <div id="scopes" class="tabs" role="group" aria-label="Show">
+            <button type="button" data-value="public" aria-pressed="true">Internet <b></b></button>
+            <button type="button" data-value="local" aria-pressed="false">Local <b></b></button>
+            <button type="button" data-value="all" aria-pressed="false">All <b></b></button>
+          </div>
           <div class="controls">
-            <div id="filters" class="chips" role="group" aria-label="Show">
-              <button type="button" data-filter="all" aria-pressed="true">All</button>
-              <button type="button" data-filter="tcp" aria-pressed="false">TCP</button>
-              <button type="button" data-filter="udp" aria-pressed="false">UDP</button>
-              <button type="button" data-filter="public" aria-pressed="false">Public</button>
-              <button type="button" data-filter="local" aria-pressed="false">Local</button>
+            <div id="protos" class="chips" role="group" aria-label="Protocol">
+              <button type="button" data-value="tcp" aria-pressed="false">TCP</button>
+              <button type="button" data-value="udp" aria-pressed="false">UDP</button>
             </div>
-            <div id="sorts" class="chips" role="group" aria-label="Sort by">
-              <button type="button" data-sort="rate" aria-pressed="true">Rate</button>
-              <button type="button" data-sort="app" aria-pressed="false">App</button>
+            <div id="sorts" class="chips" role="group" aria-label="Sort apps by">
+              <span>Sort</span>
+              <button type="button" data-value="rate" aria-pressed="true">Rate</button>
+              <button type="button" data-value="name" aria-pressed="false">Name</button>
             </div>
           </div>
         </header>
@@ -95,16 +120,15 @@
 
     <section id="bottom" aria-label="Activity">
       <article class="panel">
-        <h2>Activity <small>connections opening and closing</small></h2>
-        <ol id="feed"></ol>
-        <footer>
-          <span class="key"><i class="down"></i>↓ download, towards you</span>
-          <span class="key"><i class="up"></i>↑ upload, away from you</span>
-          <span class="credit"><a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a>. Locations are approximate.</span>
-          <span id="notes"></span>
-        </footer>
+        <h2>Activity <small>internet connections opening and closing</small></h2>
+        <ol id="feed" data-empty="Nothing has opened or closed yet."></ol>
       </article>
     </section>
+
+    <footer id="foot">
+      <span class="credit"><a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a>. Places are approximate.</span>
+      <span id="notes"></span>
+    </footer>
   </main>
 
   <script src="vendor/globe.gl.min.js"></script>

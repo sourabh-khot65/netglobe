@@ -4,7 +4,7 @@ import { createGlobe } from './globe.js';
 import { createList } from './list.js';
 import { showDetail } from './detail.js';
 import { updatePanels } from './panels.js';
-import { el, human, placeKey, reducedMotion, setText } from './util.js';
+import { el, human, isPublic, placeKey, reducedMotion, setText } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const LOST_AFTER_MS = 3000;
@@ -16,7 +16,14 @@ let lastMessageAt = Date.now();
 let lost = false;         // no message for LOST_AFTER_MS
 let unreadable = false;   // the last message could not be shown
 let selected = null;      // the selected connection, as last seen
-let savedHome = loadHome();
+let savedHome = loadHome(); // where the user said they are; it wins over the automatic position
+let picking = false;      // the next click on the globe sets your position
+const bare = () => document.body.classList.contains('bare'); // the panels are hidden
+let browserHome = null;   // where the browser says this device is
+// The server's position is where the internet provider is registered, often another city.
+// The browser's own (it asks once) is this device's, so it wins when it is allowed.
+const homeNow = () => savedHome ?? browserHome ?? snapshot?.home ?? null;
+const showGlobe = () => snapshot && globe?.update(snapshot.connections, homeNow(), { noBytes: snapshot.status.bytes === 'none', mayPickHome: picking || !homeNow() });
 
 const globe = createGlobe($('globe'), {
   // An arc or dot was clicked: select the busiest connection that lands there.
@@ -25,17 +32,16 @@ const globe = createGlobe($('globe'), {
     const busiest = there.sort((a, b) => (b.rateIn ?? 0) + (b.rateOut ?? 0) - (a.rateIn ?? 0) - (a.rateOut ?? 0))[0];
     if (busiest) select(busiest.id, true);
   },
-  // The bare globe was clicked while netglobe does not know where you are.
+  // The globe was clicked while setting your position, or while netglobe has none.
   onSetHome(position) {
-    savedHome = position;
     try { localStorage.setItem(HOME_KEY, JSON.stringify(position)); } catch { /* private mode: keep it for this visit */ }
-    globe.update(snapshot.connections, savedHome, { byCount: snapshot.status.bytes === 'none', mayPickHome: true });
-    renderStatus();
+    setHome(position);
   },
   // The globe fills the window; this moves its centre to the middle of the gap the panels
   // leave, and says how wide the globe should be drawn.
   frame() {
     if (narrow.matches) return { x: 0, y: 0, size: innerWidth * 0.86 };
+    if (bare()) return { x: 0, y: 0, size: Math.min(innerWidth, innerHeight) * 0.84 };
     const left = $('left').getBoundingClientRect().right;
     const right = $('right').getBoundingClientRect().left;
     const top = $('top').getBoundingClientRect().bottom;
@@ -46,6 +52,9 @@ const globe = createGlobe($('globe'), {
       size: Math.max(320, Math.min((right - left) * 0.98, (bottom - top) * 1.2)),
     };
   },
+  // What lies over the globe: place names keep clear of these.
+  obstacles: () => [...(bare() ? [document.querySelector('.brand')] : [$('top'), $('left'), $('right'), $('bottom')]),
+    $('legend'), $('tools'), ...$('banners').children],
 });
 const list = createList($('list'), (id) => select(id));
 
@@ -67,8 +76,47 @@ function select(id, keep) {
   renderDetail(false);
 }
 
+// Asks the browser where this device is. Refused, unsupported or slow: the provider's city stays.
+function locate() {
+  if (savedHome || !navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(({ coords }) => {
+    browserHome = { lat: coords.latitude, lon: coords.longitude };
+    showGlobe();
+    renderDetail(false);
+    renderStatus();
+  }, () => {}, { timeout: 10000, maximumAge: 60 * 60 * 1000 });
+}
+locate();
+
+// Sets your position by hand, or with null goes back to the automatic one.
+function setHome(position) {
+  savedHome = position;
+  picking = false;
+  showGlobe();
+  renderDetail(false);
+  renderStatus();
+}
+$('set-home').addEventListener('click', () => { picking = !picking; showGlobe(); renderStatus(); });
+$('banners').addEventListener('click', (e) => {
+  if (e.target.dataset.act === 'cancel') { picking = false; showGlobe(); renderStatus(); }
+  if (e.target.dataset.act === 'automatic') {
+    try { localStorage.removeItem(HOME_KEY); } catch { /* private mode: nothing was stored */ }
+    setHome(null);
+    locate();
+  }
+});
+
+// Hides every panel and leaves the globe, for looking and for screenshots.
+function togglePanels() {
+  const hidden = document.body.classList.toggle('bare');
+  $('toggle-panels').setAttribute('aria-pressed', String(hidden));
+  setText($('toggle-panels').firstChild, hidden ? 'Show panels' : 'Hide panels');
+  globe?.resize();
+}
+$('toggle-panels').addEventListener('click', togglePanels);
+
 function renderDetail(gone) {
-  const home = snapshot?.home ?? savedHome;
+  const home = homeNow();
   showDetail(selected, {
     gone,
     km: selected && globe ? globe.distanceKm(selected.geo) : null,
@@ -77,7 +125,11 @@ function renderDetail(gone) {
   });
 }
 $('d-close').addEventListener('click', () => select(null));
-addEventListener('keydown', (e) => { if (e.key === 'Escape' && selected) select(null); });
+addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && picking) { picking = false; showGlobe(); renderStatus(); }
+  else if (e.key === 'Escape' && selected) select(null);
+  else if (e.key.toLowerCase() === 'h' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.target.matches('input')) togglePanels();
+});
 
 // Header numbers ease to their new value instead of jumping.
 const shown = new Map(); // node -> the value it currently shows
@@ -103,9 +155,12 @@ function render(snap, previous) {
   const opened = previous ? connections.filter((c) => !before.has(c.id)) : [];
   const closed = [...before.values()].filter((c) => !ids.has(c.id));
 
+  // The headline, the summary panels and the feed are about the internet only; the list
+  // has everything, behind its Internet / Local switch.
+  const internet = connections.filter(isPublic);
   list.update(connections, status, snap.listening);
-  globe?.update(connections, snap.home ?? savedHome, { byCount: status.bytes === 'none', mayPickHome: !snap.home });
-  updatePanels(snap, opened, closed);
+  showGlobe();
+  updatePanels(snap, internet, opened.filter(isPublic), closed.filter(isPublic));
 
   // Keep the detail card on a connection that just closed; only its globe highlight goes.
   if (selected) {
@@ -114,10 +169,12 @@ function render(snap, previous) {
     renderDetail(!now);
   }
 
-  const sum = (field) => connections.reduce((total, c) => total + (c[field] ?? 0), 0);
-  const countries = new Set(connections.map((c) => c.geo?.countryCode || c.geo?.country).filter(Boolean));
-  tween($('stat-connections'), connections.length, (v) => setText($('stat-connections'), String(Math.round(v))));
-  tween($('stat-countries'), countries.size, (v) => setText($('stat-countries'), String(Math.round(v))));
+  const sum = (field) => internet.reduce((total, c) => total + (c[field] ?? 0), 0);
+  const distinct = (keyOf) => new Set(internet.map(keyOf).filter(Boolean)).size;
+  for (const [name, value] of [['connections', internet.length], ['local', connections.length - internet.length],
+    ['countries', distinct((c) => c.geo?.countryCode || c.geo?.country)], ['networks', distinct((c) => c.asn ?? c.org)]]) {
+    tween($(`stat-${name}`), value, (v) => setText($(`stat-${name}`), String(Math.round(v))));
+  }
   for (const [name, field] of [['down', 'rateIn'], ['up', 'rateOut']]) {
     const show = (v) => {
       const [value, unit] = status.bytes === 'none' ? ['n/a', ''] : human(v).split(' ');
@@ -128,13 +185,16 @@ function render(snap, previous) {
   }
 
   document.body.classList.toggle('no-bytes', status.bytes === 'none'); // hides the colour key
-  setText($('notes'), [
-    'Sampled once a second; shorter connections can be missed.',
-    !status.names && 'Names are off: start netglobe with --names for reverse DNS names.',
-    status.bytes === 'tcp' && 'This system reports traffic volume for TCP only.',
-    status.bytes === 'none' && 'This system does not report traffic volume, so speeds are not shown.',
-    status.skippedLines > 0 && `${status.skippedLines} ${status.skippedLines === 1 ? 'line' : 'lines'} of system output could not be read and ${status.skippedLines === 1 ? 'was' : 'were'} skipped.`,
-  ].filter(Boolean).join(' '));
+  setText($('legend-idle'), status.bytes === 'none' ? 'Open connection' : 'Open, nothing moving');
+  const notes = [
+    'Sampled once a second; shorter connections can be missed',
+    !status.names && 'Reverse DNS names are off (start with --names)',
+    status.bytes === 'tcp' && 'This system reports traffic volume for TCP only',
+    status.bytes === 'none' && 'This system does not report traffic volume',
+    status.skippedLines > 0 && `${status.skippedLines} unreadable ${status.skippedLines === 1 ? 'line' : 'lines'} of system output skipped`,
+  ].filter(Boolean).join(' · ');
+  setText($('notes'), notes);
+  $('notes').title = notes; // the footer is one line; the rest shows on hover when it is cut
 }
 
 // Messages from the server may or may not end in a full stop; more text follows them.
@@ -144,7 +204,8 @@ const sentence = (text) => `${text.trim().replace(/[.!?]$/, '')}.`;
 let bannerKey = '';
 function renderStatus() {
   const status = snapshot?.status;
-  const banners = []; // [kind, title, detail]
+  const home = homeNow();
+  const banners = []; // [kind, title, detail, buttons]
   if (lost) banners.push(['alert', 'Reconnecting', `Lost contact with netglobe on this machine.${snapshot ? ' The last data is still shown.' : ''}`]);
   if (unreadable) banners.push(['alert', 'Unreadable update', 'The dashboard could not read the last update from netglobe.']);
   if (status?.collector === 'error') banners.push(['alert', 'Cannot read connections', `${sentence(status.message || 'The system tool failed')} ${status.stale ? 'Showing the last good sample and retrying.' : 'Retrying.'}`]);
@@ -152,14 +213,21 @@ function renderStatus() {
   else if (status?.stale) banners.push(['note', 'Data is stale', 'Showing an older sample.']);
   if (status?.geo === 'downloading') banners.push(['note', 'Downloading the location database', 'Places appear on the globe when it finishes.']);
   if (status?.geo === 'unavailable') banners.push(['note', 'Location database unavailable', `${status.geoMessage ? `${sentence(status.geoMessage)} ` : ''}It will retry by itself. The list keeps working.`]);
-  if (status?.geo === 'ready' && !snapshot.home && !savedHome && globe) banners.push(['note', 'Your position is unknown', 'Click the globe to set your position.']);
+  if (picking) banners.push(['note', 'Set my location', 'Click the globe where you are.', { cancel: 'Cancel', ...(savedHome && (browserHome || snapshot?.home) && { automatic: 'Use the automatic position' }) }]);
+  else if (status?.geo === 'ready' && !home && globe) banners.push(['note', 'Your position is unknown', 'Click the globe where you are.']);
 
   const key = JSON.stringify(banners);
   if (key !== bannerKey) {
     bannerKey = key;
-    $('banners').replaceChildren(...banners.map(([kind, title, detail]) => {
+    $('banners').replaceChildren(...banners.map(([kind, title, detail, buttons = {}]) => {
       const banner = el('div', `banner ${kind}`);
       banner.append(el('strong', '', title), el('span', '', detail));
+      for (const [act, label] of Object.entries(buttons)) {
+        const button = el('button', '', label);
+        button.type = 'button';
+        button.dataset.act = act;
+        banner.append(button);
+      }
       if (title.startsWith('Downloading')) banner.append(el('progress'));
       return banner;
     }));
@@ -167,6 +235,9 @@ function renderStatus() {
   const progress = $('banners').querySelector('progress');
   if (progress && status?.geoProgress != null) progress.value = status.geoProgress;
 
+  $('set-home').setAttribute('aria-pressed', String(picking));
+  $('set-home').hidden = !globe;
+  document.body.classList.toggle('picking', picking);
   const old = lost || unreadable || !!status?.stale;
   document.body.classList.toggle('stale', old);
   setText($('live'), !snapshot ? (lost ? 'Offline' : 'Connecting') : old ? 'Stale' : 'Live');

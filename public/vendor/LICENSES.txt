@@ -1442,3 +1442,8 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 earth-night.jpg, night-sky.png
 ----------------------------------------
 Copied from the examples of the three-globe package (MIT licence, above).
+
+
+countries.json
+----------------------------------------
+Country outlines from Natural Earth (naturalearthdata.com), public domain, as shipped in the examples of the three-globe package.

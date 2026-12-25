@@ -1,17 +1,18 @@
-// The summary panels: throughput chart, top destinations, services, top apps and the
-// activity feed. Everything is worked out here from the snapshots and kept in memory only.
-import { el, human, portText, rate, setText, where } from './util.js';
+// The summary panels: the traffic chart, top countries, top networks, services and the
+// activity feed. All of them are about internet (public) connections only: loopback and
+// local-network chatter would drown the picture. Worked out from the snapshots and kept in
+// memory only.
+import { el, human, isPublic, portText, remote, setText, shortOrg } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const HISTORY = 60; // seconds on the chart
-const ROWS = 5;     // bars per ranking
+const ROWS = 5;     // lines per ranking
 const FEED = 30;    // lines kept in the feed
-const DOWN = '#3fe0ff';
-const UP = '#ff9f43';
+const SERIES = [['down', '63, 224, 255'], ['up', '255, 159, 67']]; // field, colour as r, g, b
 const SERVICES = ['HTTPS', 'HTTPS (QUIC)', 'DNS', 'SSH', 'Other'];
 
 const history = [];     // { down, up } per snapshot, newest last
-const heat = new Map(); // list id -> smoothed values, so bars do not swap places every second
+const heat = new Map(); // list id -> smoothed values, so lines do not swap places every second
 
 // Rounds up to 1, 2 or 5 times a power of ten: a tidy top for the chart's scale.
 function niceMax(value) {
@@ -25,7 +26,7 @@ function drawChart() {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return;
-  if (canvas.width !== Math.round(width * ratio)) {
+  if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
   }
@@ -33,72 +34,90 @@ function drawChart() {
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, width, height);
 
-  const top = niceMax(Math.max(...history.map((h) => Math.max(h.down, h.up))));
-  const x = (i) => width - (history.length - 1 - i) * (width / (HISTORY - 1));
-  const y = (value) => height - 1 - (value / top) * (height - 18);
+  // The samples there are always span the full width, so the first seconds already read
+  // as a chart; the label under it says how much time that is.
+  const points = history.length === 1 ? [history[0], history[0]] : history;
+  const top = niceMax(Math.max(...points.map((h) => Math.max(h.down, h.up))));
+  const floor = height - 15; // room for the time labels
+  const x = (i) => (i / (points.length - 1)) * width;
+  const y = (value) => floor - (value / top) * (floor - 14);
 
-  ctx.strokeStyle = 'rgba(140, 165, 255, 0.16)';
+  ctx.font = `10px ${getComputedStyle(canvas).fontFamily}`;
   ctx.lineWidth = 1;
-  for (const part of [0.5, 1]) {
-    const line = Math.round(y(top * part)) + 0.5;
-    ctx.beginPath(); ctx.moveTo(0, line); ctx.lineTo(width, line); ctx.stroke();
+  for (const part of [0, 0.5, 1]) {
+    const at = Math.round(y(top * part)) + 0.5;
+    ctx.strokeStyle = `rgba(140, 165, 255, ${part ? 0.16 : 0.32})`;
+    ctx.beginPath(); ctx.moveTo(0, at); ctx.lineTo(width, at); ctx.stroke();
+    ctx.fillStyle = '#8492b4';
+    if (part) ctx.fillText(`${human(top * part)}/s`, 0, at - 4);
   }
-  ctx.font = `11px ${getComputedStyle(canvas).fontFamily}`;
-  ctx.fillStyle = '#93a0c0';
-  ctx.fillText(`${human(top)}/s`, 0, 10);
+  ctx.fillText(`${history.length - 1} s ago`, 0, height - 2);
+  ctx.textAlign = 'right';
+  ctx.fillText('now', width, height - 2);
+  ctx.textAlign = 'left';
 
-  for (const [field, colour, fill] of [['down', DOWN, 'rgba(63, 224, 255, 0.16)'], ['up', UP, 'rgba(255, 159, 67, 0.12)']]) {
+  for (const [field, rgb] of SERIES) {
     ctx.beginPath();
-    history.forEach((h, i) => (i ? ctx.lineTo(x(i), y(h[field])) : ctx.moveTo(x(i), y(h[field]))));
-    ctx.strokeStyle = colour;
+    points.forEach((h, i) => (i ? ctx.lineTo(x(i), y(h[field])) : ctx.moveTo(x(i), y(h[field]))));
+    ctx.strokeStyle = `rgb(${rgb})`;
     ctx.lineWidth = 1.75;
     ctx.lineJoin = 'round';
     ctx.stroke();
-    ctx.lineTo(width, height); ctx.lineTo(x(0), height); ctx.closePath();
+    ctx.lineTo(width, floor); ctx.lineTo(0, floor); ctx.closePath();
+    const fill = ctx.createLinearGradient(0, 14, 0, floor);
+    fill.addColorStop(0, `rgba(${rgb}, 0.34)`);
+    fill.addColorStop(1, `rgba(${rgb}, 0.03)`);
     ctx.fillStyle = fill;
     ctx.fill();
+    ctx.beginPath(); ctx.arc(width - 2.5, y(points.at(-1)[field]), 2.5, 0, 7); ctx.fillStyle = `rgb(${rgb})`; ctx.fill();
   }
 }
+addEventListener('resize', () => history.length && drawChart());
 
-// Fills a ranked list of bars in place. items: [{ name, value }]. Values are smoothed
-// over a few seconds, so the order and the numbers stay readable.
-function bars(list, items, format) {
+// Sums connections into [{ name, count, bytes }] by a key.
+function tally(connections, keyOf) {
+  const groups = new Map();
+  for (const c of connections) {
+    const name = keyOf(c);
+    if (!name) continue;
+    const g = groups.get(name) ?? groups.set(name, { name, count: 0, bytes: 0 }).get(name);
+    g.count++;
+    g.bytes += (c.rateIn ?? 0) + (c.rateOut ?? 0);
+  }
+  return [...groups.values()];
+}
+
+// Fills a ranking in place: the busiest first, then the ones with most connections. Each
+// line has a block as long as its share of connections and, along its bottom edge, a line
+// as long as its share of traffic. Traffic is smoothed over a few seconds, so the order
+// and the numbers stay readable.
+function ranking(list, items, byCount) {
   const smooth = heat.get(list.id) ?? heat.set(list.id, new Map()).get(list.id);
   const live = new Set(items.map((item) => item.name));
   for (const key of smooth.keys()) if (!live.has(key)) smooth.delete(key);
   for (const item of items) {
-    item.heat = (smooth.get(item.name) ?? item.value) * 0.7 + item.value * 0.3;
+    item.heat = (smooth.get(item.name) ?? item.bytes) * 0.7 + item.bytes * 0.3;
     smooth.set(item.name, item.heat);
-    item.text = format(item.heat);
   }
-  const ranked = items.sort((a, b) => b.heat - a.heat).slice(0, ROWS);
-  const most = Math.max(...ranked.map((item) => item.heat), 1);
+  const ranked = items.sort((a, b) => b.heat - a.heat || b.count - a.count || a.name.localeCompare(b.name)).slice(0, ROWS);
+  const mostCount = Math.max(...items.map((item) => item.count), 1);
+  const mostHeat = Math.max(...items.map((item) => item.heat), 1);
   while (list.childElementCount > ranked.length) list.lastChild.remove();
   ranked.forEach((item, i) => {
     let row = list.children[i];
     if (!row) {
       row = el('li');
-      row.append(el('span', 'name'), el('span', 'value mono'), el('i'));
-      row.lastChild.append(el('b'));
+      row.append(el('i', 'share'), el('i', 'flow'), el('span', 'name'), el('span', 'count mono'), el('span', 'value mono'));
       list.append(row);
     }
-    setText(row.children[0], item.name);
-    setText(row.children[1], item.text);
-    row.lastChild.firstChild.style.width = `${Math.max(1.5, (item.heat / most) * 100).toFixed(1)}%`;
+    const [share, flow, name, count, value] = row.children;
+    share.style.transform = `scaleX(${(item.count / mostCount).toFixed(3)})`;
+    flow.style.transform = `scaleX(${(item.heat / mostHeat).toFixed(3)})`;
+    setText(name, item.name);
+    setText(count, String(item.count));
+    setText(value, byCount ? '' : item.heat < 0.5 ? 'idle' : `${human(item.heat)}/s`);
+    value.classList.toggle('zero', item.heat < 0.5);
   });
-}
-
-// Sums connections into [{ name, value }] by a key, for the bar lists.
-function tally(connections, keyOf, byCount) {
-  const groups = new Map();
-  for (const c of connections) {
-    const key = keyOf(c);
-    if (!key) continue;
-    const g = groups.get(key) ?? groups.set(key, { name: key, count: 0, bytes: 0 }).get(key);
-    g.count++;
-    g.bytes += (c.rateIn ?? 0) + (c.rateOut ?? 0);
-  }
-  return [...groups.values()].map((g) => ({ name: g.name, value: byCount ? g.count : g.bytes }));
 }
 
 function feedLine(kind, c, geoStatus, at) {
@@ -107,47 +126,49 @@ function feedLine(kind, c, geoStatus, at) {
     el('time', 'mono', new Date(at).toLocaleTimeString([], { hour12: false })),
     el('span', 'what', kind),
     el('span', 'who', c.process || 'Unknown process'),
-    el('span', 'mono', `${portText(c)}${c.geo ? ' to ' : ' · '}${where(c, geoStatus)}`),
+    el('span', 'to', remote(c, geoStatus)),
+    el('span', 'mono', portText(c)),
   );
   return line;
 }
 
-// snap: a snapshot. opened, closed: the connections that appeared and vanished since the
-// one before.
-export function updatePanels(snap, opened, closed) {
-  const { connections, status } = snap;
+// snap: a snapshot. internet: its public connections. opened, closed: the public
+// connections that appeared and vanished since the snapshot before.
+export function updatePanels(snap, internet, opened, closed) {
+  const { status } = snap;
   const byCount = status.bytes === 'none';
+  const sum = (list, field) => list.reduce((total, c) => total + (c[field] ?? 0), 0);
 
-  history.push({
-    down: connections.reduce((sum, c) => sum + (c.rateIn ?? 0), 0),
-    up: connections.reduce((sum, c) => sum + (c.rateOut ?? 0), 0),
-  });
+  history.push({ down: sum(internet, 'rateIn'), up: sum(internet, 'rateOut') });
   if (history.length > HISTORY) history.shift();
-  $('chart').hidden = byCount;
   const now = history.at(-1);
+  const local = snap.connections.filter((c) => !isPublic(c));
+  const localRate = sum(local, 'rateIn') + sum(local, 'rateOut');
+  $('throughput').classList.toggle('none', byCount);
+  setText($('now-down'), `${human(now.down)}/s`);
+  setText($('now-up'), `${human(now.up)}/s`);
+  setText($('chart-peak'), `peak ${human(Math.max(...history.map((h) => Math.max(h.down, h.up))))}/s`);
   setText($('chart-note'), byCount ? 'This system does not report traffic volume, so there is nothing to chart.'
-    : `${rate('↓', now.down)}  ${rate('↑', now.up)}  peak ${human(Math.max(...history.map((h) => Math.max(h.down, h.up))))}/s`);
+    : localRate >= 1 ? `Local traffic, not counted: ${human(localRate)}/s` : '');
   if (!byCount) drawChart();
 
-  const by = byCount ? 'by connections' : 'by traffic';
-  setText($('destinations-by'), by);
-  setText($('apps-by'), by);
-  const format = byCount ? (value) => String(Math.round(value)) : (value) => `${human(value)}/s`;
-  bars($('destinations'), tally(connections, (c) => c.geo?.country || c.geo?.countryCode, byCount), format);
-  bars($('apps'), tally(connections, (c) => c.process || 'Unknown process', byCount), format);
+  for (const small of document.querySelectorAll('.by')) setText(small, byCount ? 'connections' : 'connections · traffic');
+  ranking($('countries'), tally(internet, (c) => c.geo?.country || c.geo?.countryCode), byCount);
+  ranking($('networks'), tally(internet, (c) => shortOrg(c.org)), byCount);
 
-  const counts = SERVICES.map((name) => connections.filter((c) => (SERVICES.includes(c.service) ? c.service : 'Other') === name).length);
+  const counts = SERVICES.map((name) => internet.filter((c) => (SERVICES.includes(c.service) ? c.service : 'Other') === name).length);
   const segments = $('services');
   const key = $('services-key');
   SERVICES.forEach((name, i) => {
     if (!segments.children[i]) {
       segments.append(el('i', `s${i}`));
       const item = el('li');
-      item.append(el('i', `s${i}`), el('span', '', name), el('b', 'mono'));
+      item.append(el('i', `s${i}`), el('span', '', name.replace('HTTPS (QUIC)', 'QUIC')), el('b', 'mono'));
       key.append(item);
     }
     segments.children[i].style.flexGrow = counts[i];
     setText(key.children[i].lastChild, String(counts[i]));
+    key.children[i].classList.toggle('zero', !counts[i]);
   });
 
   const feed = $('feed');

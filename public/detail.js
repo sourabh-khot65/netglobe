@@ -1,5 +1,5 @@
 // The detail card for the selected connection, filled in place.
-import { SCOPES, endpoint, human, rate, setText } from './util.js';
+import { SCOPES, endpoint, human, isPublic, rate, setText } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -29,9 +29,12 @@ export function showDetail(c, { gone, km, homeName, geoStatus }) {
   setText($('d-local'), endpoint(c.localAddr, c.localPort));
   setText($('d-proto'), `${String(c.proto).toUpperCase()} · IPv${c.family}`);
   setText($('d-peer'), endpoint(c.remoteAddr, c.remotePort));
+  // The owner's full name, as registered, and its number in the internet's routing tables.
+  setText($('d-org'), !isPublic(c) ? 'None: not a public address'
+    : [c.org, c.asn != null && `AS${c.asn}`].filter(Boolean).join(' · ') || 'Unknown');
   setText($('d-service'), c.service || `Port ${c.remotePort}, no well-known service`);
   setText($('d-scope'), SCOPES[c.scope] ?? c.scope);
-  setText($('d-place'), c.scope !== 'public' ? 'Not on the map: not a public address'
+  setText($('d-place'), !isPublic(c) ? 'Not on the map: not a public address'
     : c.geo ? `${[c.geo.city, c.geo.country].filter(Boolean).join(', ')} (approximate)`
       : geoStatus === 'downloading' ? 'Locating' : 'Location unavailable');
   setText($('d-distance'), km == null ? 'Unknown'

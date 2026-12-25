@@ -1,24 +1,27 @@
-// The globe scene: earth at night, atmosphere, and for every remote place a glowing dot
-// and two arc lanes (one for data coming in, one for data going out), plus rings, city
-// labels and hover tooltips. Drawn by globe.gl (window.Globe).
-import { el, human, placeKey, reducedMotion } from './util.js';
+// The globe scene: earth at night, atmosphere, the countries in use lit up, and for every
+// remote place a glowing dot and two arc lanes (one for data coming in, one for data going
+// out), plus rings, city labels and hover tooltips. Drawn by globe.gl (window.Globe).
+import { el, human, placeKey, reducedMotion, shortOrg } from './util.js';
 
 const DOWN = [63, 224, 255];  // cyan: download, dashes travel towards home
 const UP = [255, 159, 67];    // orange: upload, dashes travel away from home
-const IDLE = [140, 160, 215]; // soft blue: nothing moving, or the system gives no byte counts
+const IDLE = [170, 190, 255]; // soft blue: nothing moving, or the system gives no byte counts
 const HOME = [255, 255, 255];
 const rgba = ([r, g, b], a) => `rgba(${r},${g},${b},${a.toFixed(2)})`;
 
-// Busier lanes are brighter, thicker and faster, in four steps: idle, under 10 kB/s, under
-// 1 MB/s, above. Steps, not a continuous scale, because changing thickness rebuilds the
-// arc's shape and that must stay rare for 150 arcs to run smoothly.
-const ALPHA = [0.3, 0.55, 0.8, 1];
-const STROKE = [0.1, 0.18, 0.3, 0.46]; // degrees
-const DASH_MS = [0, 4200, 2400, 1300]; // time for a dash to travel the arc
-const DOT = [0.2, 0.28, 0.4, 0.55];    // degrees
+// A lane's level says how busy it is next to the busiest lane on screen: 4 is within a
+// tenth of the busiest, each level below is ten times quieter, and 0 is idle. Relative, so
+// the lanes are in a clear order whether the busiest moves 5 kB/s or 50 MB/s. Levels, not a
+// continuous scale, because changing thickness rebuilds the lane's shape and that must stay
+// rare for 150 lanes to run smoothly.
+const ALPHA = [0.8, 0.5, 0.66, 0.84, 1];
+const STROKE = [0.16, 0.14, 0.22, 0.32, 0.46]; // degrees
+const DASH_MS = [0, 5200, 3600, 2400, 1400]; // time for a dash to travel the lane
+const levelOf = (rate, top) => (rate > 0 ? Math.min(4, Math.max(1, 4 - Math.floor(Math.log10(top / rate)))) : 0);
+// A place's dot grows with its connections: 1, 2, 4, 8, 16 and more.
+const dotRadius = (count) => 0.2 + 0.11 * Math.min(4, Math.log2(count)); // degrees
 const MAX_ARCS = 150; // lanes drawn, and places given a dot
-const stepOf = (rate) => (rate >= 1e6 ? 3 : rate >= 1e4 ? 2 : rate > 0 ? 1 : 0);
-const MAX_LABELS = 8;
+const MAX_LABELS = 14; // places given a marker; a name shows only where it fits
 const MAX_RINGS = 12;
 const FADE_MS = 2000;
 const ADDITIVE = 2; // THREE.AdditiveBlending: overlapping arcs add up to a glow
@@ -31,8 +34,9 @@ function angle(a, b) {
   return 2 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
+// A marker with a name. The name starts hidden and shows once it is known to fit.
 function pin(className) {
-  const node = el('div', `pin ${className}`);
+  const node = el('div', `pin bare ${className}`);
   node.append(el('i'), el('span'));
   return node;
 }
@@ -40,8 +44,9 @@ function pin(className) {
 // Returns null when the browser cannot draw it; the caller then runs without a globe.
 // onPick(placeKey): an arc or dot was clicked. onSetHome({ lat, lon }): the bare globe was.
 // frame(): { x, y, size } in pixels: how far to shift the globe's centre so the panels
-// do not cover it, and how wide to draw it.
-export function createGlobe(container, { onPick, onSetHome, frame }) {
+// do not cover it, and how wide to draw it. obstacles(): the elements that lie over the
+// globe; no place name may run under one.
+export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) {
   let globe;
   try {
     globe = new window.Globe(container, { animateIn: false });
@@ -59,6 +64,11 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
   const homePin = { lat: 0, lng: 0, el: pin('home') };
   const homeRing = { lat: 0, lng: 0, rgb: HOME, max: 7, speed: 1.6, repeat: 2200 };
   let shown = [];
+  let pinned = [];      // the markers on the globe, most important first
+  let countries = null; // country code -> outline, once loaded
+  let codes = [];       // codes of the countries in use
+  let top = 1;          // the busiest lane's rate, eased down so levels do not flap
+  let byCount = false;
   let pulses = [];
   let home = null;
   let selectedKey = null;
@@ -74,12 +84,14 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
   ambient.intensity *= 1.9; // the night photograph is very dark; lift it so continents read
   globe.lights([ambient]);
 
+  // "Slack, Mail, zoom.us +2"
+  const some = (set) => { const all = [...set]; return `${all.slice(0, 3).join(', ')}${all.length > 3 ? ` +${all.length - 3}` : ''}`; };
   const tip = (p) => {
     const node = el('div', 'tip');
-    const apps = [...p.apps];
     node.append(
       el('strong', '', [p.city, p.country].filter(Boolean).join(', ') || 'Unknown place'),
-      el('span', '', `${p.count} ${p.count === 1 ? 'connection' : 'connections'} · ${apps.slice(0, 3).join(', ')}${apps.length > 3 ? ` +${apps.length - 3}` : ''}`),
+      el('span', '', `${p.count} ${p.count === 1 ? 'connection' : 'connections'} · ${some(p.apps)}`),
+      p.orgs.size ? el('span', '', `on ${some(p.orgs)}`) : '',
       el('span', 'rates', p.rateIn == null && p.rateOut == null ? 'No traffic volume from this system'
         : `↓ ${human(p.rateIn ?? 0)}/s   ↑ ${human(p.rateOut ?? 0)}/s`),
     );
@@ -92,8 +104,8 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
     .globeImageUrl('vendor/earth-night.jpg')
     .atmosphereColor('#5b9bff').atmosphereAltitude(0.24)
     // The sphere stays hoverable so it hides what is behind it; it is clickable only
-    // while a click can set your position.
-    .pointerEventsFilter((obj) => ['arc', 'point', 'globe'].includes(obj.__globeObjType))
+    // while a click can set your position, and then nothing else is.
+    .pointerEventsFilter((obj) => (canSetHome ? ['globe'] : ['arc', 'point', 'globe']).includes(obj.__globeObjType))
     .showPointerCursor((type) => type !== 'globe' || canSetHome)
     .onGlobeClick(({ lat, lng }) => canSetHome && onSetHome({ lat, lon: lng }))
     .onArcClick((lane) => onPick(lane.place.key))
@@ -108,7 +120,10 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
     .arcColor((lane) => lane.colors).arcStroke((lane) => lane.stroke)
     .arcDashLength((lane) => (lane.dashMs ? 0.45 : 1)).arcDashGap((lane) => (lane.dashMs ? 0.12 : 0))
     .arcDashAnimateTime((lane) => lane.dashMs)
-    .pointsTransitionDuration(0).pointAltitude(0.005)
+    .pointsTransitionDuration(0).pointAltitude(0.008)
+    // Countries in use: a faint wash and a bright border, lying just above the surface.
+    .polygonsTransitionDuration(0).polygonAltitude(0.003)
+    .polygonCapColor(() => 'rgba(96, 150, 255, 0.17)').polygonSideColor(() => null).polygonStrokeColor(() => 'rgba(150, 195, 255, 0.85)')
     .pointColor((dot) => dot.color).pointRadius((dot) => dot.radius)
     .ringColor((ring) => (t) => rgba(ring.rgb, 0.9 * (1 - t)))
     .ringMaxRadius((ring) => ring.max).ringPropagationSpeed((ring) => ring.speed).ringRepeatPeriod((ring) => ring.repeat)
@@ -127,11 +142,61 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
     const { x, y, size } = frame();
     // The camera height at which the globe is `size` pixels across.
     const half = radians(globe.camera().fov / 2);
-    const altitude = 1 / Math.sin(Math.atan((size / height) * Math.tan(half))) - 1;
+    // Never closer than 0.9: a measurement taken mid-layout must not leave the view inside the arcs.
+    const altitude = Math.max(0.9, 1 / Math.sin(Math.atan((size / height) * Math.tan(half))) - 1);
     globe.width(width).height(height).globeOffset([x, y]).pointOfView({ altitude });
   }
   new ResizeObserver(resize).observe(container);
   addEventListener('resize', resize); // the panels can move without the container changing size
+
+  // Hands a layer its data only when what it draws has changed: every hand-over makes the
+  // library walk each object in the layer, and in most seconds nothing has changed.
+  const sent = {};
+  function send(layer, data, signature) {
+    if (sent[layer] === signature) return false;
+    sent[layer] = signature;
+    globe[layer](data);
+    return true;
+  }
+
+  // Names are placed in order of importance: home, the selected place, then the busiest.
+  // A name shows only where it fits: inside the globe's area, clear of the panels and of
+  // every name and marker placed before it. It moves to the left of its marker when the
+  // right is taken.
+  const overlaps = (a) => (b) => a.left < b.right + 4 && a.right > b.left - 4 && a.top < b.bottom + 2 && a.bottom > b.top - 2;
+  function placeLabels() {
+    const bounds = container.getBoundingClientRect();
+    const taken = obstacles().map((node) => node.getBoundingClientRect());
+    // Read every position first and change classes after, so the page is laid out once.
+    const found = pinned.map((p) => (p.el.isConnected && p.el.style.display !== 'none' // the library hides markers behind the globe
+      ? { p, at: p.el.getBoundingClientRect(), width: p.el.lastChild.offsetWidth + 16 } : { p }));
+    for (const { p, at, width } of found) {
+      let box = null;
+      if (at) {
+        const fits = (left) => {
+          const b = { left, right: left + width, top: at.y - 10, bottom: at.y + 10 };
+          return b.left > bounds.left && b.right < bounds.right && b.top > bounds.top && b.bottom < bounds.bottom && !taken.some(overlaps(b)) ? b : null;
+        };
+        const sides = [fits(at.x + 6), fits(at.x - 6 - width)];
+        if (p.el.classList.contains('flip')) sides.reverse(); // stay on the side it is on, if that still fits
+        box = sides[0] ?? sides[1];
+        p.el.classList.toggle('flip', !!box && box.right < at.x);
+        taken.push(box ?? { left: at.x - 6, right: at.x + 6, top: at.y - 6, bottom: at.y + 6 });
+      }
+      p.el.classList.toggle('bare', !box);
+    }
+  }
+  // The globe turns all the time, so names are re-placed a few times a second, not per frame.
+  let labelTimer;
+  const relabel = () => { labelTimer ??= setTimeout(() => { labelTimer = null; placeLabels(); }, 120); };
+  globe.controls().addEventListener('change', relabel);
+  addEventListener('resize', relabel);
+
+  // The outlines are an extra: without them the globe is only a little plainer.
+  fetch('vendor/countries.json').then((res) => res.json()).then((list) => {
+    countries = new Map(list.map((country) => [country.code, country]));
+    draw();
+  }).catch(() => {});
 
   function draw() {
     const now = Date.now();
@@ -151,31 +216,27 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
         const flow = (lane.up ? p.rateOut : p.rateIn) ?? 0;
         // A place with nothing moving keeps one soft, still lane.
         if (!flow && (lane.up || p.moving)) continue;
-        const step = flow ? Math.max(1, stepOf(lane.up ? p.smoothOut : p.smoothIn)) : p.step;
-        const alpha = (selected ? 1 : ALPHA[step]) * dim;
+        // An idle lane is a steady line you can plainly see; with no byte counts, the
+        // number of connections sets how strong it is.
+        const level = flow ? levelOf(lane.up ? p.smoothOut : p.smoothIn, top) : byCount ? p.level : 0;
+        const alpha = (selected ? 1 : ALPHA[level]) * dim;
         const rgb = flow ? (lane.up ? UP : DOWN) : IDLE;
         // Dim where the data comes from, bright where it is going.
-        lane.colors = flow ? [rgba(rgb, alpha * 0.2), rgba(rgb, alpha)] : rgba(rgb, alpha * 0.7);
-        lane.stroke = STROKE[step] * (selected ? 1.8 : 1);
-        lane.dashMs = flow && !still ? DASH_MS[step] : 0;
+        lane.colors = flow ? [rgba(rgb, alpha * 0.2), rgba(rgb, alpha)] : rgba(rgb, alpha);
+        lane.stroke = STROKE[level] * (selected ? 1.8 : 1);
+        lane.dashMs = flow && !still ? DASH_MS[level] : 0;
         (lane.up === p.up ? lanes : second).push(lane);
       }
       const rgb = p.moving ? (p.up ? UP : DOWN) : IDLE;
-      Object.assign(dot, { lat: p.lat, lng: p.lng, color: rgba(rgb, fade), radius: DOT[p.step] * (selected ? 1.6 : 1) });
+      Object.assign(dot, { lat: p.lat, lng: p.lng, color: rgba(rgb, fade), radius: dotRadius(p.count || 1) * (selected ? 1.6 : 1) });
     });
 
     lanes.push(...second.slice(0, MAX_ARCS - lanes.length));
 
-    // Labels: the selected place and the busiest few, skipping any that would sit on top
-    // of one already placed.
+    // Markers: home, the selected place and the busiest few. Their names are placed after.
     const selected = places.get(selectedKey);
-    const labelled = [];
-    for (const p of [selected, ...shown].filter((q) => q?.count)) {
-      if (labelled.length === MAX_LABELS) break;
-      p.at = globe.getScreenCoords(p.lat, p.lng);
-      if (!labelled.some((q) => Math.abs(q.at.x - p.at.x) < 90 && Math.abs(q.at.y - p.at.y) < 18)) labelled.push(p);
-    }
-    for (const p of labelled) {
+    const marked = [...new Set([selected, ...shown])].filter((p) => p?.count).slice(0, MAX_LABELS);
+    for (const p of marked) {
       p.el ??= pin('place');
       p.el.classList.toggle('selected', p === selected);
       p.el.classList.toggle('up', p.moving && p.up);
@@ -183,33 +244,40 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
       const name = p.city || p.country || 'Unknown place';
       p.el.lastChild.textContent = p === selected ? `${name} · ${p.count}` : name;
     }
-    const pins = [...labelled];
     if (home) {
       Object.assign(homePin, home);
       Object.assign(homeRing, home);
       homePin.el.lastChild.textContent = home.city || 'You';
-      pins.push(homePin);
     }
+    pinned = home ? [homePin, ...marked] : marked;
 
     // Rings: a slow beacon at home, a faster one on the busiest places, one pulse per new
     // connection. None with reduced motion.
-    const busy = labelled.filter((p) => p.step >= 2 && !p.closedAt).slice(0, 4);
+    const busy = shown.filter((p) => p.level >= 3 && !p.closedAt).slice(0, 4);
     for (const p of busy) {
       p.ring ??= { lat: p.lat, lng: p.lng, max: 3.2, speed: 2.2, repeat: 1100 };
       p.ring.rgb = p.up ? UP : DOWN;
     }
     const rings = still ? [] : [...(home ? [homeRing] : []), ...busy.map((p) => p.ring), ...pulses].slice(0, MAX_RINGS);
 
-    globe.arcsData(home ? lanes : []).pointsData(dots).ringsData(rings).htmlElementsData(pins);
-    rotate();
+    const drawn = home ? lanes : [];
+    const at = home ? `${home.lat},${home.lng}` : '';
     // Arc materials are made by the library a moment later; switch new ones to additive
     // blending so arcs glow where they overlap and never hide the earth.
-    setTimeout(() => {
-      for (const lane of lanes) {
-        const material = lane.__threeObjArc?.children[0]?.material;
-        if (material && material.blending !== ADDITIVE) Object.assign(material, { blending: ADDITIVE, depthWrite: false });
-      }
-    }, 30);
+    if (send('arcsData', drawn, at + drawn.map((lane) => `${lane.place.key}${lane.up}${lane.stroke}/${lane.dashMs}/${lane.colors}`).join())) {
+      setTimeout(() => {
+        for (const lane of drawn) {
+          const material = lane.__threeObjArc?.children[0]?.material;
+          if (material && material.blending !== ADDITIVE) Object.assign(material, { blending: ADDITIVE, depthWrite: false });
+        }
+      }, 30);
+    }
+    send('pointsData', dots, dots.map((dot) => (dot.color ? `${dot.lat},${dot.lng},${dot.radius},${dot.color}` : '')).join());
+    send('ringsData', rings, rings.map((ring) => `${ring.lat},${ring.lng},${ring.rgb},${ring.at}`).join());
+    send('htmlElementsData', pinned, at + pinned.map((p) => p.key).join());
+    if (countries) send('polygonsData', codes.map((code) => countries.get(code)).filter(Boolean), codes.join());
+    rotate();
+    relabel();
 
     // The library has no per-arc fade, so closing arcs are re-coloured a few times a second.
     clearTimeout(fadeTimer);
@@ -219,19 +287,22 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
 
   return {
     // connections: a snapshot's list. newHome: { lat, lon, city } or null.
-    // byCount: there are no byte counts, so rank and size places by connection count.
-    // mayPickHome: a click on the bare globe may set your position.
-    update(connections, newHome, { byCount, mayPickHome }) {
+    // noBytes: there are no byte counts, so rank places and weigh lanes by connection count.
+    // mayPickHome: a click on the globe sets your position.
+    update(connections, newHome, { noBytes, mayPickHome }) {
       const now = Date.now();
       canSetHome = mayPickHome;
+      byCount = noBytes;
       if (newHome && (!home || home.lat !== newHome.lat || home.lng !== newHome.lon)) {
+        const moved = !!home;
         home = { lat: newHome.lat, lng: newHome.lon, city: newHome.city };
-        globe.pointOfView({ lat: home.lat, lng: home.lng }, 0);
+        globe.pointOfView({ lat: home.lat, lng: home.lng }, moved && !reducedMotion.matches ? 900 : 0);
       } else if (!newHome) {
         home = null;
       }
 
-      for (const p of places.values()) { p.count = 0; p.rateIn = p.rateOut = null; p.apps.clear(); }
+      for (const p of places.values()) { p.count = 0; p.rateIn = p.rateOut = null; p.apps.clear(); p.orgs.clear(); }
+      const inUse = new Set();
       const ids = new Set();
       const pulsed = new Set();
       for (const c of connections) {
@@ -240,13 +311,15 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
         ids.add(c.id);
         let p = places.get(key);
         if (!p) {
-          p = { key, lat: c.geo.lat, lng: c.geo.lon, city: c.geo.city, country: c.geo.country, count: 0, heat: 0, step: 0, apps: new Set() };
+          p = { key, lat: c.geo.lat, lng: c.geo.lon, city: c.geo.city, country: c.geo.country, count: 0, heat: 0, level: 0, apps: new Set(), orgs: new Set() };
           p.lanes = [{ place: p, up: false }, { place: p, up: true }];
           places.set(key, p);
         }
         p.count++;
         p.closedAt = null;
         p.apps.add(c.process || 'Unknown process');
+        if (c.org) p.orgs.add(shortOrg(c.org));
+        if (c.geo.countryCode) inUse.add(c.geo.countryCode);
         if (c.rateIn != null) p.rateIn = (p.rateIn ?? 0) + c.rateIn;
         if (c.rateOut != null) p.rateOut = (p.rateOut ?? 0) + c.rateOut;
         // A new connection pulses once where it lands (not on the first snapshot).
@@ -256,6 +329,7 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
         }
       }
       seenIds = ids;
+      codes = [...inUse].sort();
       pulses = pulses.filter((pulse) => now - pulse.at < FADE_MS).slice(-6);
 
       for (const p of places.values()) {
@@ -267,7 +341,6 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
         const rate = (p.rateIn ?? 0) + (p.rateOut ?? 0);
         p.moving = rate > 0;
         p.up = (p.rateOut ?? 0) > (p.rateIn ?? 0);
-        p.step = byCount ? Math.min(p.count, 3) - 1 : stepOf(rate);
         // Lane thickness follows a smoothed rate: every change of thickness rebuilds the
         // lane's shape, and raw rates cross the steps every second.
         p.smoothIn = (p.smoothIn ?? p.rateIn ?? 0) * 0.6 + (p.rateIn ?? 0) * 0.4;
@@ -278,8 +351,14 @@ export function createGlobe(container, { onPick, onSetHome, frame }) {
         p.arcAlt = home ? Math.min(0.5, 0.02 + angle(home, p) * 0.16) : 0;
       }
       shown = [...places.values()].sort((a, b) => b.heat - a.heat || b.count - a.count).slice(0, MAX_ARCS);
+      const busiest = Math.max(1, ...shown.map((p) => Math.max(p.smoothIn ?? 0, p.smoothOut ?? 0)));
+      top = Math.max(busiest, top * 0.9);
+      for (const p of shown) p.level = byCount ? Math.min(4, 1 + Math.floor(Math.log2(p.count || 1))) : levelOf(Math.max(p.smoothIn, p.smoothOut), top);
       draw();
     },
+
+    // The panels moved: fit the globe to the gap again.
+    resize,
 
     // Highlights a place and flies to it. null clears the selection.
     select(key) {

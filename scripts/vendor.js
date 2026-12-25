@@ -15,6 +15,16 @@ for (const image of ['earth-night.jpg', 'night-sky.png']) {
   copyFileSync(`${modules}three-globe/example/img/${image}`, out + image);
 }
 
+// Country outlines, for lighting up the countries in use. Cut down to what the page reads:
+// the two-letter code and the shape, to two decimals of a degree (about 1 km).
+const world = JSON.parse(readFileSync(`${modules}three-globe/example/country-polygons/ne_110m_admin_0_countries.geojson`, 'utf8'));
+const FIXES = { France: 'FR', Norway: 'NO' }; // the file has no ISO code for these two
+const round = (value) => (Array.isArray(value) ? value.map(round) : Math.round(value * 100) / 100);
+const countries = world.features
+  .map((f) => ({ code: f.properties.ISO_A2 === '-99' ? FIXES[f.properties.ADMIN] : f.properties.ISO_A2, geometry: { type: f.geometry.type, coordinates: round(f.geometry.coordinates) } }))
+  .filter((country) => country.code);
+writeFileSync(`${out}countries.json`, JSON.stringify(countries));
+
 // globe.gl.min.js bundles its whole dependency tree, so ship every licence in that tree.
 const seen = new Set();
 const texts = [];
@@ -29,6 +39,7 @@ const texts = [];
   Object.keys(pkg.dependencies ?? {}).sort().forEach(walk);
 })('globe.gl');
 texts.push(`earth-night.jpg, night-sky.png\n${'-'.repeat(40)}\nCopied from the examples of the three-globe package (MIT licence, above).`);
+texts.push(`countries.json\n${'-'.repeat(40)}\nCountry outlines from Natural Earth (naturalearthdata.com), public domain, as shipped in the examples of the three-globe package.`);
 writeFileSync(`${out}LICENSES.txt`, `${texts.join('\n\n\n')}\n`);
 
-console.log(`vendored globe.gl, 2 images and ${seen.size} licence texts into public/vendor/`);
+console.log(`vendored globe.gl, 2 images, ${countries.length} country outlines and ${seen.size} licence texts into public/vendor/`);
