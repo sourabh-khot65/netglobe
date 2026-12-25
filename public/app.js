@@ -3,16 +3,18 @@
 import { createGlobe } from './globe.js';
 import { createList } from './list.js';
 import { showDetail } from './detail.js';
-import { showFocus, updatePanels } from './panels.js';
+import { recordMissed, showFocus, updatePanels } from './panels.js';
 import { createSession } from './session.js';
-import { appOf, el, human, inFocus, isPublic, peerOf, placeKey, reducedMotion, setText, watchHover } from './util.js';
+import { FACETS, appOf, el, human, inFocus, isPublic, peerOf, placeKey, reducedMotion, setText, watchHover } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const LOST_AFTER_MS = 3000;
 const HOME_KEY = 'netglobe.home';
 const narrow = matchMedia('(max-width: 799px)');
 
-let snapshot = null;      // the last snapshot received
+let snapshot = null;      // the snapshot on screen: the last one received, unless paused
+let paused = false;       // the screen is frozen; snapshots still arrive and are counted
+let held = null;          // the last snapshot received while paused
 let lastMessageAt = Date.now();
 let lost = false;         // no message for LOST_AFTER_MS
 let unreadable = false;   // the last message could not be shown
@@ -34,6 +36,11 @@ const globe = createGlobe($('globe'), {
     const there = snapshot.connections.filter((c) => placeKey(c.geo) === key);
     const busiest = there.sort((a, b) => (b.rateIn ?? 0) + (b.rateOut ?? 0) - (a.rateIn ?? 0) - (a.rateOut ?? 0))[0];
     if (busiest) select(busiest.id, true);
+  },
+  // A lit country was clicked: narrow to it, as its line in Top countries does.
+  onCountry(code) {
+    const there = snapshot.connections.find((c) => isPublic(c) && c.geo?.countryCode === code);
+    if (there) setFocus({ kind: 'country', value: FACETS.country(there) });
   },
   // The globe was clicked while setting your position, or while netglobe has none.
   onSetHome(position) {
@@ -136,6 +143,18 @@ function togglePanels() {
 }
 $('toggle-panels').addEventListener('click', togglePanels);
 
+// Freezes what is on screen so a busy moment can be read. Snapshots keep arriving: the
+// session totals and the chart go on counting, and resuming shows the latest at once.
+function togglePause() {
+  paused = !paused;
+  $('pause').setAttribute('aria-pressed', String(paused));
+  setText($('pause').firstChild, paused ? 'Resume' : 'Pause');
+  // Shown as its own predecessor, so the feed skips what opened and closed meanwhile.
+  if (!paused && held) { snapshot = held; held = null; render(snapshot, snapshot); }
+  renderStatus();
+}
+$('pause').addEventListener('click', togglePause);
+
 function renderDetail(gone) {
   const home = homeNow();
   showDetail(selected, {
@@ -172,6 +191,7 @@ addEventListener('keydown', (e) => {
       requestAnimationFrame(() => requestAnimationFrame(() => search.focus()));
     } else search.focus();
   } else if (e.key.toLowerCase() === 'h' && plain && !typing) togglePanels();
+  else if (e.key.toLowerCase() === 'p' && plain && !typing) togglePause();
 });
 
 // Header numbers ease to their new value instead of jumping.
@@ -202,7 +222,8 @@ function render(snap, previous) {
   // has everything, behind its Internet / Local switch.
   const internet = connections.filter(isPublic);
   const totals = session(connections);
-  list.update(connections, status, snap.listening, totals.apps);
+  // A copy: the totals go on counting while paused, and the list must not see that.
+  list.update(connections, status, snap.listening, new Map([...totals.apps].map(([name, bytes]) => [name, [...bytes]])));
   showGlobe();
   updatePanels(snap, internet, opened.filter(isPublic), closed.filter(isPublic));
 
@@ -248,13 +269,14 @@ const sentence = (text) => `${text.trim().replace(/[.!?]$/, '')}.`;
 // Banners are rebuilt only when their wording changes, so a screen reader hears each once.
 let bannerKey = '';
 function renderStatus() {
-  const status = snapshot?.status;
+  const latest = held ?? snapshot; // a pause freezes the data, never the news of a fault
+  const status = latest?.status;
   const home = homeNow();
   const banners = []; // [kind, title, detail, buttons]
   if (lost) banners.push(['alert', 'Reconnecting', `Lost contact with netglobe on this machine.${snapshot ? ' The last data is still shown.' : ''}`]);
   if (unreadable) banners.push(['alert', 'Unreadable update', 'The dashboard could not read the last update from netglobe.']);
   if (status?.collector === 'error') banners.push(['alert', 'Cannot read connections', `${sentence(status.message || 'The system tool failed')} ${status.stale ? 'Showing the last good sample and retrying.' : 'Retrying.'}`]);
-  else if (status?.collector === 'unsupported') banners.push(['alert', 'Unsupported system', status.message || `netglobe cannot read connections on ${snapshot.platform}.`]);
+  else if (status?.collector === 'unsupported') banners.push(['alert', 'Unsupported system', status.message || `netglobe cannot read connections on ${latest.platform}.`]);
   else if (status?.stale) banners.push(['note', 'Data is stale', 'Showing an older sample.']);
   if (status?.geo === 'downloading') banners.push(['note', 'Downloading the location database', 'Places appear on the globe when it finishes.']);
   if (status?.geo === 'unavailable') banners.push(['note', 'Location database unavailable', `${status.geoMessage ? `${sentence(status.geoMessage)} ` : ''}It will retry by itself. The list keeps working.`]);
@@ -285,8 +307,8 @@ function renderStatus() {
   document.body.classList.toggle('picking', picking);
   const old = lost || unreadable || !!status?.stale;
   document.body.classList.toggle('stale', old);
-  setText($('live'), !snapshot ? (lost ? 'Offline' : 'Connecting') : old ? 'Stale' : 'Live');
-  $('live').className = snapshot && !old ? 'live' : '';
+  setText($('live'), !snapshot ? (lost ? 'Offline' : 'Connecting') : paused ? 'Paused' : old ? 'Stale' : 'Live');
+  $('live').className = !snapshot ? '' : paused ? 'paused' : old ? '' : 'live';
 }
 
 function connect() {
@@ -295,9 +317,16 @@ function connect() {
     lastMessageAt = Date.now();
     lost = false;
     try {
-      const previous = snapshot;
-      snapshot = JSON.parse(event.data);
-      render(snapshot, previous);
+      const next = JSON.parse(event.data);
+      if (paused && snapshot) {
+        session(next.connections);
+        if (held) recordMissed(held.connections.filter(isPublic)); // the last one held is charted when it is shown
+        held = next;
+      } else {
+        const previous = snapshot;
+        snapshot = next;
+        render(snapshot, previous);
+      }
       unreadable = false;
     } catch (err) {
       // One bad update must not take the page down; say so and wait for the next.

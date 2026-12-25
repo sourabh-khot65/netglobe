@@ -32,12 +32,16 @@ In the dashboard:
 
 - Click a line in Top countries, Top networks or By service to narrow the list
   and the globe to it. Click it again, or press Esc, to show everything.
+- Click a lit country on the globe to narrow to it, the same as its line in
+  Top countries.
 - Click a connection, or a dot on the globe, for its details. A line that
   stands for several connections to one server lists each of them.
 - Point at an app or a connection in the list to light up its arcs.
 - "This session" totals count bytes since the page was opened; a reload
   starts them again.
-- Keys: `/` search, `H` hide the panels, Esc undo the last choice.
+- Pause freezes the screen so a busy moment can be read; the totals and the
+  chart keep counting underneath.
+- Keys: `/` search, `H` hide the panels, `P` pause, Esc undo the last choice.
 
 ## What each system shows
 

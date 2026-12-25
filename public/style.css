@@ -72,6 +72,7 @@ a { color: inherit; }
 #live.live { border-color: var(--ok); color: var(--ok); }
 #live.live::before { box-shadow: 0 0 8px var(--ok); animation: beat 2s ease-in-out infinite; }
 .stale #live { border-color: var(--bad); color: var(--bad); }
+#live.paused { border-color: var(--warn); color: var(--warn); } /* amber, and the dot does not beat: plainly not Live */
 @keyframes beat { 50% { opacity: 0.35; } }
 
 #stats { flex: 1; margin: 0; display: grid; grid-template-columns: 1.55fr 0.72fr 0.72fr 1.3fr 1.3fr; }
@@ -100,7 +101,7 @@ progress::-webkit-progress-bar { background: var(--hair); }
 progress::-webkit-progress-value { background: var(--accent); }
 progress::-moz-progress-bar { background: var(--accent); }
 
-/* Over the globe's lower corners: what the colours mean, and the two globe controls */
+/* Over the globe's lower corners: what the colours mean, and the globe controls */
 #legend { margin: 0; padding: 0 0 2px 4px; list-style: none; display: grid; gap: 4px; color: #c9d3ee; font-size: 11.5px; font-weight: 600; text-shadow: 0 0 4px #000, 0 1px 2px #000; }
 #legend li { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 #legend i { width: 18px; height: 3px; border-radius: 2px; }

@@ -11,6 +11,7 @@ const FEED = 30;    // lines kept in the feed
 const SERIES = [['down', '63, 224, 255'], ['up', '255, 159, 67']]; // field, colour as r, g, b
 
 const history = [];     // { down, up } per snapshot, newest last
+const missed = [];      // the same for snapshots that came while paused: they join the chart on resuming
 const heat = new Map(); // list id -> smoothed values, so lines do not swap places every second
 let focus = null;       // the line the list and the globe are narrowed to: { kind, value }
 
@@ -148,6 +149,15 @@ function feedLine(kind, c, geoStatus, at) {
   return line;
 }
 
+const sum = (list, field) => list.reduce((total, c) => total + (c[field] ?? 0), 0);
+const sample = (internet) => ({ down: sum(internet, 'rateIn'), up: sum(internet, 'rateOut') });
+
+// Keeps the traffic of a snapshot that is not shown (the dashboard is paused), so the
+// chart has no gap when it shows again.
+export function recordMissed(internet) {
+  if (missed.push(sample(internet)) > HISTORY) missed.shift();
+}
+
 // Presses the line the list and the globe are narrowed to; null presses none. The other
 // parts of the service strip fade while one service is chosen.
 export function showFocus(next) {
@@ -163,10 +173,9 @@ export function showFocus(next) {
 export function updatePanels(snap, internet, opened, closed) {
   const { status } = snap;
   const byCount = status.bytes === 'none';
-  const sum = (list, field) => list.reduce((total, c) => total + (c[field] ?? 0), 0);
 
-  history.push({ down: sum(internet, 'rateIn'), up: sum(internet, 'rateOut') });
-  if (history.length > HISTORY) history.shift();
+  history.push(...missed.splice(0), sample(internet));
+  history.splice(0, history.length - HISTORY);
   const now = history.at(-1);
   const local = snap.connections.filter((c) => !isPublic(c));
   const localRate = sum(local, 'rateIn') + sum(local, 'rateOut');

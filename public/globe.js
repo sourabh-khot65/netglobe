@@ -50,11 +50,12 @@ function pin(className) {
 }
 
 // Returns null when the browser cannot draw it; the caller then runs without a globe.
-// onPick(placeKey): an arc or dot was clicked. onSetHome({ lat, lon }): the bare globe was.
+// onPick(placeKey): an arc or dot was clicked. onCountry(code): a lit country was.
+// onSetHome({ lat, lon }): the bare globe was, while a click sets your position.
 // frame(): { x, y, size } in pixels: how far to shift the globe's centre so the panels
 // do not cover it, and how wide to draw it. obstacles(): the elements that lie over the
 // globe; no place name may run under one.
-export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) {
+export function createGlobe(container, { onPick, onCountry, onSetHome, frame, obstacles }) {
   let globe;
   try {
     globe = new window.Globe(container, { animateIn: false });
@@ -111,6 +112,17 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
     );
     return node;
   };
+  // A lit country's tip. The outlines carry no names: the connections there give it.
+  const countryTip = ({ code }) => {
+    const there = last.filter((c) => c.geo?.countryCode === code);
+    const node = el('div', 'tip');
+    node.append(
+      el('strong', '', there[0]?.geo.country || code),
+      el('span', '', `${there.length} ${there.length === 1 ? 'connection' : 'connections'}`),
+      el('span', '', 'Click to narrow to it, again to undo'),
+    );
+    return node;
+  };
 
   globe
     .backgroundColor('#03050b')
@@ -118,12 +130,14 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
     .globeImageUrl('vendor/earth-night.jpg')
     .atmosphereColor('#5b9bff').atmosphereAltitude(0.24)
     // The sphere stays hoverable so it hides what is behind it; it is clickable only
-    // while a click can set your position, and then nothing else is.
-    .pointerEventsFilter((obj) => (canSetHome ? ['globe'] : ['arc', 'point', 'globe']).includes(obj.__globeObjType))
+    // while a click can set your position, and then nothing else is. Dots and arcs lie
+    // above the countries, so they take the click where they overlap one.
+    .pointerEventsFilter((obj) => (canSetHome ? ['globe'] : ['arc', 'point', 'polygon', 'globe']).includes(obj.__globeObjType))
     .showPointerCursor((type) => type !== 'globe' || canSetHome)
     .onGlobeClick(({ lat, lng }) => canSetHome && onSetHome({ lat, lon: lng }))
     .onArcClick((lane) => onPick(lane.place.key))
     .onPointClick((dot) => dot.place && onPick(dot.place.key))
+    .onPolygonClick((country) => onCountry(country.code)).polygonLabel(countryTip)
     .arcLabel((lane) => tip(lane.place)).pointLabel((dot) => dot.place && tip(dot.place))
     .arcsTransitionDuration(0).arcCircularResolution(4)
     // A lane starts where its data comes from, so its dashes travel the way the data does.
