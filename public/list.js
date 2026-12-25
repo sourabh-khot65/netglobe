@@ -6,6 +6,8 @@ import { el, endpoint, isPublic, phase, rate, remote, setText } from './util.js'
 const $ = (id) => document.getElementById(id);
 const appOf = (c) => c.process || 'Unknown process';
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// One app often holds many connections to the same server and port: they share a line.
+const peerOf = (c) => `${c.proto}|${c.remoteAddr}|${c.remotePort}`;
 
 // Shows a pair of rates: both, or one quiet "idle", or nothing when the system gives none.
 function showRates(l, rateIn, rateOut) {
@@ -65,17 +67,20 @@ export function createList(root, onSelect) {
     return g;
   }
 
-  function row(g, id) {
-    let r = g.rows.get(id);
+  function row(g, key) {
+    let r = g.rows.get(key);
     if (r) return r;
     r = { ...line(started ? 'row new' : 'row'), badge: el('span', 'badge'), meta: el('span'), addr: el('span', 'addr mono') };
-    r.el.dataset.id = id;
     r.second.append(r.badge, r.meta, r.addr);
-    g.rows.set(id, r);
+    g.rows.set(key, r);
     return r;
   }
 
-  function fillRow(r, c, top) {
+  // item: the connections of one app to one server and port, busiest first.
+  function fillRow(r, item, top) {
+    // The line stands for the selected connection if it holds it, else for its busiest.
+    const c = item.members.find((m) => m.id === selectedId) ?? item.members[0];
+    r.el.dataset.id = c.id;
     const [badge, kind] = phase(c);
     r.mark.className = `dot ${kind}`;
     r.mark.title = c.proto === 'udp' ? 'UDP: connectionless, no state' : `TCP state: ${c.state}`;
@@ -83,11 +88,12 @@ export function createList(root, onSelect) {
     r.badge.className = `badge ${kind}`;
     r.badge.hidden = !badge;
     setText(r.title, remote(c, status.geo));
-    setText(r.meta, [c.service || (c.proto === 'udp' ? '' : 'TCP'), c.hostname && 'reverse DNS'].filter(Boolean).join(' · '));
+    setText(r.meta, [c.service || (c.proto === 'udp' ? '' : 'TCP'), item.members.length > 1 && `${item.members.length} connections`,
+      c.hostname && 'reverse DNS'].filter(Boolean).join(' · '));
     setText(r.addr, endpoint(c.hostname || c.remoteAddr, c.remotePort));
     r.addr.title = c.hostname ? `${c.hostname} is the reverse DNS name of ${c.remoteAddr}` : '';
-    showRates(r, c.rateIn, c.rateOut);
-    showBar(r, c.rateIn, c.rateOut, top);
+    showRates(r, item.rateIn, item.rateOut);
+    showBar(r, item.rateIn, item.rateOut, top);
     r.el.setAttribute('aria-pressed', String(c.id === selectedId));
   }
 
@@ -116,7 +122,6 @@ export function createList(root, onSelect) {
     }
     for (const [name, g] of groups) if (!found.has(name)) { g.box.remove(); groups.delete(name); }
 
-    const top = Math.max(1, ...connections.map((c) => (c.rateIn ?? 0) + (c.rateOut ?? 0)));
     for (const [name, list] of found) {
       const g = group(name);
       g.list = list.sort((a, b) => heat.get(b.id) - heat.get(a.id) || (a.id < b.id ? -1 : 1));
@@ -131,15 +136,22 @@ export function createList(root, onSelect) {
       showRates(g, g.rateIn, g.rateOut);
 
       // A search opens every group it finds something in: the matches are what was asked for.
-      const isOpen = open.has(name) || !!query;
-      g.el.setAttribute('aria-expanded', String(isOpen));
-      const live = new Set(isOpen ? list.map((c) => c.id) : []);
-      for (const [id, r] of g.rows) {
-        if (live.has(id)) continue;
-        g.rows.delete(id);
-        if (isOpen) closeRow(r); else r.el.remove();
+      g.isOpen = open.has(name) || !!query;
+      g.el.setAttribute('aria-expanded', String(g.isOpen));
+      const peers = new Map();
+      for (const c of g.list) (peers.get(peerOf(c)) ?? peers.set(peerOf(c), []).get(peerOf(c))).push(c);
+      g.items = [...peers].map(([key, members]) => ({ key, members, rateIn: total(members, 'rateIn'), rateOut: total(members, 'rateOut'),
+        heat: members.reduce((sum, c) => sum + heat.get(c.id), 0) })).sort((a, b) => b.heat - a.heat || (a.key < b.key ? -1 : 1));
+    }
+    const top = Math.max(1, ...[...groups.values()].flatMap((g) => g.items.map((item) => (item.rateIn ?? 0) + (item.rateOut ?? 0))));
+    for (const g of groups.values()) {
+      const live = new Set(g.isOpen ? g.items.map((item) => item.key) : []);
+      for (const [key, r] of g.rows) {
+        if (live.has(key)) continue;
+        g.rows.delete(key);
+        if (g.isOpen) closeRow(r); else r.el.remove();
       }
-      if (isOpen) for (const c of list) fillRow(row(g, c.id), c, top);
+      if (g.isOpen) for (const item of g.items) fillRow(row(g, item.key), item, top);
     }
     const most = Math.max(1, ...[...groups.values()].map((g) => (g.rateIn ?? 0) + (g.rateOut ?? 0)));
 
@@ -151,7 +163,7 @@ export function createList(root, onSelect) {
     place(root, ordered.map((g) => g.box));
     for (const g of ordered) {
       showBar(g, g.rateIn, g.rateOut, most);
-      place(g.body, g.list.filter((c) => g.rows.has(c.id)).map((c) => g.rows.get(c.id).el));
+      place(g.body, g.items.filter((item) => g.rows.has(item.key)).map((item) => g.rows.get(item.key).el));
     }
 
     const internet = connections.filter(isPublic).length;
@@ -220,7 +232,7 @@ export function createList(root, onSelect) {
       if (c) open.add(appOf(c));
       if (c && !inScope(c)) $('scopes').lastElementChild.click(); // outside the current view: show all
       else render();
-      if (c) groups.get(appOf(c))?.rows.get(id)?.el.scrollIntoView({ block: 'nearest' });
+      if (c) groups.get(appOf(c))?.rows.get(peerOf(c))?.el.scrollIntoView({ block: 'nearest' });
     },
   };
 }
