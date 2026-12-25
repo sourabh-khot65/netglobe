@@ -3,8 +3,9 @@
 import { createGlobe } from './globe.js';
 import { createList } from './list.js';
 import { showDetail } from './detail.js';
-import { updatePanels } from './panels.js';
-import { el, human, isPublic, placeKey, reducedMotion, setText } from './util.js';
+import { showFocus, updatePanels } from './panels.js';
+import { createSession } from './session.js';
+import { appOf, el, human, inFocus, isPublic, peerOf, placeKey, reducedMotion, setText, watchHover } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const LOST_AFTER_MS = 3000;
@@ -16,6 +17,8 @@ let lastMessageAt = Date.now();
 let lost = false;         // no message for LOST_AFTER_MS
 let unreadable = false;   // the last message could not be shown
 let selected = null;      // the selected connection, as last seen
+let focus = null;         // the country, network or service the list and globe are narrowed to: { kind, value }
+const session = createSession(appOf); // bytes moved since the page was opened
 let savedHome = loadHome(); // where the user said they are; it wins over the automatic position
 let picking = false;      // the next click on the globe sets your position
 const bare = () => document.body.classList.contains('bare'); // the panels are hidden
@@ -56,7 +59,7 @@ const globe = createGlobe($('globe'), {
   obstacles: () => [...(bare() ? [document.querySelector('.brand')] : [$('top'), $('left'), $('right'), $('bottom')]),
     $('legend'), $('tools'), ...$('banners').children],
 });
-const list = createList($('list'), (id) => select(id));
+const list = createList($('list'), { onSelect: (id) => select(id), onFocus: setFocus, onHover: (test) => globe?.hover(test) });
 
 function loadHome() {
   try {
@@ -75,6 +78,24 @@ function select(id, keep) {
   globe?.select(selected ? placeKey(selected.geo) : null);
   renderDetail(false);
 }
+
+// Narrows the list and the globe to one line of a summary panel. null, or the line that is
+// already the focus, shows everything again.
+function setFocus(next) {
+  const to = next && !(next.kind === focus?.kind && next.value === focus.value) ? { kind: next.kind, value: next.value } : null;
+  focus = to;
+  showFocus(to);
+  list.focus(to);
+  globe?.focus(to && ((c) => inFocus(c, to)));
+  // In a narrow window the list is above the panels: bring it to where the eye is.
+  if (to && narrow.matches) $('connections').scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+}
+$('left').addEventListener('click', (e) => {
+  const line = e.target.closest('button[data-kind]');
+  if (line) setFocus(line.dataset);
+});
+// A line's value is read when it is needed: the lines of a ranking change what they stand for.
+watchHover($('left'), (line) => globe?.hover(line?.dataset.kind ? (c) => inFocus(c, line.dataset) : null));
 
 // Asks the browser where this device is. Refused, unsupported or slow: the provider's city stays.
 function locate() {
@@ -122,13 +143,35 @@ function renderDetail(gone) {
     km: selected && globe ? globe.distanceKm(selected.geo) : null,
     homeName: home?.city,
     geoStatus: snapshot?.status.geo,
+    members: selected ? snapshot.connections.filter((c) => appOf(c) === appOf(selected) && peerOf(c) === peerOf(selected)) : [],
+    rates: list.rates,
   });
 }
 $('d-close').addEventListener('click', () => select(null));
+$('d-member-list').addEventListener('click', (e) => {
+  const member = e.target.closest('button');
+  if (member) select(member.dataset.id, true);
+});
+// Escape undoes one thing at a time, the most recent kind first: text in the search box,
+// location picking, the selection, then the focus.
 addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && picking) { picking = false; showGlobe(); renderStatus(); }
+  const search = $('search');
+  const typing = e.target.matches('input');
+  const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+  if (e.key === 'Escape' && e.target === search) {
+    e.preventDefault(); // the browser would clear the box without telling the list
+    if (search.value) { search.value = ''; search.dispatchEvent(new Event('input')); } else search.blur();
+  } else if (e.key === 'Escape' && picking) { picking = false; showGlobe(); renderStatus(); }
   else if (e.key === 'Escape' && selected) select(null);
-  else if (e.key.toLowerCase() === 'h' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.target.matches('input')) togglePanels();
+  else if (e.key === 'Escape' && focus) setFocus(null);
+  else if (e.key === '/' && plain && !typing) {
+    e.preventDefault(); // or the slash is typed into the box
+    if (bare()) {
+      togglePanels();
+      // A hidden box cannot take the focus, and the panels are back only two frames on.
+      requestAnimationFrame(() => requestAnimationFrame(() => search.focus()));
+    } else search.focus();
+  } else if (e.key.toLowerCase() === 'h' && plain && !typing) togglePanels();
 });
 
 // Header numbers ease to their new value instead of jumping.
@@ -158,7 +201,8 @@ function render(snap, previous) {
   // The headline, the summary panels and the feed are about the internet only; the list
   // has everything, behind its Internet / Local switch.
   const internet = connections.filter(isPublic);
-  list.update(connections, status, snap.listening);
+  const totals = session(connections);
+  list.update(connections, status, snap.listening, totals.apps);
   showGlobe();
   updatePanels(snap, internet, opened.filter(isPublic), closed.filter(isPublic));
 
@@ -182,6 +226,7 @@ function render(snap, previous) {
       setText($(`unit-${name}`), unit && `${unit}/s`);
     };
     tween($(`stat-${name}`), sum(field), show);
+    setText($(`total-${name}`), `${human(totals[name])} this session`); // hidden when there are no byte counts
   }
 
   document.body.classList.toggle('no-bytes', status.bytes === 'none'); // hides the colour key

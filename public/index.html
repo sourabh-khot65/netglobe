@@ -20,8 +20,8 @@
         </div>
         <div><dt>Countries</dt><dd><b id="stat-countries">0</b></dd></div>
         <div><dt>Networks</dt><dd><b id="stat-networks">0</b></dd></div>
-        <div class="down"><dt>Download</dt><dd>↓ <b id="stat-down">0</b> <span id="unit-down">B/s</span></dd></div>
-        <div class="up"><dt>Upload</dt><dd>↑ <b id="stat-up">0</b> <span id="unit-up">B/s</span></dd></div>
+        <div class="down"><dt>Download</dt><dd>↓ <b id="stat-down">0</b> <span id="unit-down">B/s</span></dd><dd id="total-down" class="sub"></dd></div>
+        <div class="up"><dt>Upload</dt><dd>↑ <b id="stat-up">0</b> <span id="unit-up">B/s</span></dd><dd id="total-up" class="sub"></dd></div>
       </dl>
     </header>
 
@@ -75,9 +75,14 @@
           <span id="d-proto" class="mono"></span>
           <button id="d-close" type="button" aria-label="Close details">Close</button>
         </header>
+        <section id="d-members" aria-label="Connections sharing this line" hidden>
+          <h3 id="d-members-title"></h3>
+          <div id="d-member-list"></div>
+          <p id="d-together">together <span class="rate down mono"></span><span class="rate up mono"></span></p>
+        </section>
         <dl id="d-facts">
-          <div class="wide"><dt>This device</dt><dd id="d-local" class="mono"></dd></div>
-          <div class="wide"><dt>Remote</dt><dd id="d-peer" class="mono"></dd></div>
+          <div class="wide"><dt>This device</dt><dd id="d-local" class="mono endpoint"></dd></div>
+          <div class="wide"><dt>Remote</dt><dd id="d-peer" class="mono endpoint"></dd></div>
           <div class="wide"><dt>Network</dt><dd id="d-org"></dd></div>
           <div><dt>Service</dt><dd id="d-service"></dd></div>
           <div><dt>Scope</dt><dd id="d-scope"></dd></div>
@@ -95,7 +100,10 @@
       <article id="connections" class="panel">
         <header>
           <h2>Connections by app <small id="panel-sub"></small></h2>
-          <input id="search" type="search" placeholder="Search app, network, address, place" aria-label="Search connections" autocomplete="off" spellcheck="false">
+          <label class="search">
+            <input id="search" type="search" placeholder="Search app, network, address, place" aria-label="Search connections" aria-keyshortcuts="/" autocomplete="off" spellcheck="false">
+            <kbd aria-hidden="true">/</kbd>
+          </label>
           <div id="scopes" class="tabs" role="group" aria-label="Show">
             <button type="button" data-value="public" aria-pressed="true">Internet <b></b></button>
             <button type="button" data-value="local" aria-pressed="false">Local <b></b></button>
@@ -108,10 +116,16 @@
             </div>
             <div id="sorts" class="chips" role="group" aria-label="Sort apps by">
               <span>Sort</span>
-              <button type="button" data-value="rate" aria-pressed="true">Rate</button>
+              <button type="button" data-value="rate" aria-pressed="true" title="Speed now, averaged over 5 seconds">Rate</button>
+              <button type="button" data-value="total" aria-pressed="false" title="Bytes moved since this page was opened">Total</button>
               <button type="button" data-value="name" aria-pressed="false">Name</button>
             </div>
           </div>
+          <p id="focus" hidden>
+            <span id="focus-kind"></span>
+            <button id="focus-clear" type="button"><span id="focus-name"></span><i aria-hidden="true">×</i></button>
+            <small id="focus-count"></small>
+          </p>
         </header>
         <p id="empty" class="quiet" hidden></p>
         <div id="list"></div>

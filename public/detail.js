@@ -1,5 +1,5 @@
 // The detail card for the selected connection, filled in place.
-import { SCOPES, endpoint, human, isPublic, rate, setText } from './util.js';
+import { SCOPES, el, endpoint, human, isPublic, phase, rate, setText } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -18,17 +18,72 @@ const STATES = {
   closed: [4, 'CLOSED: the connection is over.'],
 };
 
+// Writes an address, with or without a port. A long IPv6 one may wrap, but only between
+// its groups, and its last two parts (the last group and the port) stay on one line.
+function showAddress(node, text) {
+  if (node.textContent === text) return;
+  const groups = text.split(':').slice(0, -2).map((group) => `${group}:`);
+  node.replaceChildren(...groups.flatMap((group) => [group, el('wbr')]), el('span', 'keep', text.slice(groups.join('').length)));
+}
+
+// The connections that share the selected one's line in the list (same app, server and
+// port), each a button that shows that one, and what they move together.
+function showMembers(c, members, gone, rates) {
+  const box = $('d-members');
+  box.hidden = members.length < (gone ? 1 : 2);
+  if (box.hidden) return;
+  const sum = (i) => (members.some((m) => rates(m)[i] != null) ? members.reduce((total, m) => total + (rates(m)[i] ?? 0), 0) : null);
+  setText($('d-members-title'), `${members.length} ${members.length === 1 ? 'connection' : 'connections'} to this server${gone ? ' still open' : ''}`);
+  const [down, up] = $('d-together').children;
+  $('d-together').hidden = sum(0) == null && sum(1) == null; // no byte counts: nothing to add up
+  setText(down, rate('↓', sum(0)));
+  setText(up, rate('↑', sum(1)));
+  const list = $('d-member-list');
+  const shown = gone ? '' : c.id;
+  while (list.childElementCount > members.length) list.lastChild.remove();
+  // In the order of their local ports, so no line moves while you choose one.
+  [...members].sort((a, b) => a.localPort - b.localPort).forEach((m, i) => {
+    if (!list.children[i]) {
+      const button = el('button');
+      button.type = 'button';
+      button.append(el('i'), el('span', 'port mono'), el('span'), el('span', 'rate down mono'), el('span', 'rate up mono'));
+      list.append(button);
+    }
+    const button = list.children[i];
+    const [dot, port, badge, down, up] = button.children;
+    const [label, kind] = phase(m);
+    const [rateIn, rateOut] = rates(m);
+    button.dataset.id = m.id;
+    button.setAttribute('aria-pressed', String(m.id === shown));
+    // The list shows a few lines and scrolls: bring the shown one in when it changes.
+    if (m.id === shown && list.dataset.shown !== shown) list.scrollTop = button.offsetTop - button.offsetHeight;
+    dot.className = `dot ${kind}`;
+    setText(port, `:${m.localPort}`);
+    setText(badge, label);
+    badge.className = `badge ${kind}`;
+    badge.hidden = !label;
+    setText(down, rate('↓', rateIn));
+    setText(up, rate('↑', rateOut));
+    down.classList.toggle('zero', !rateIn);
+    up.classList.toggle('zero', !rateOut);
+  });
+  list.dataset.shown = shown;
+}
+
 // c: the connection. gone: it is no longer in the connection table. km: great-circle
 // distance from home or null. homeName: your city, if known. geoStatus: status.geo.
-export function showDetail(c, { gone, km, homeName, geoStatus }) {
+// members: the open connections that share its line in the list, itself included.
+// rates(connection): its [rateIn, rateOut] as the list shows them.
+export function showDetail(c, { gone, km, homeName, geoStatus, members, rates }) {
   $('detail').hidden = !c;
   if (!c) return;
+  showMembers(c, members, gone, rates);
   const udp = c.proto === 'udp';
   setText($('d-app'), `${c.process || 'Unknown process'}${c.pid == null ? '' : ` · pid ${c.pid}`}`);
-  setText($('d-remote'), c.hostname ? `${c.hostname} (reverse DNS name)` : c.remoteAddr);
-  setText($('d-local'), endpoint(c.localAddr, c.localPort));
+  if (c.hostname) setText($('d-remote'), `${c.hostname} (reverse DNS name)`); else showAddress($('d-remote'), c.remoteAddr);
+  showAddress($('d-local'), endpoint(c.localAddr, c.localPort));
   setText($('d-proto'), `${String(c.proto).toUpperCase()} · IPv${c.family}`);
-  setText($('d-peer'), endpoint(c.remoteAddr, c.remotePort));
+  showAddress($('d-peer'), endpoint(c.remoteAddr, c.remotePort));
   // The owner's full name, as registered, and its number in the internet's routing tables.
   setText($('d-org'), !isPublic(c) ? 'None: not a public address'
     : [c.org, c.asn != null && `AS${c.asn}`].filter(Boolean).join(' · ') || 'Unknown');
@@ -39,8 +94,8 @@ export function showDetail(c, { gone, km, homeName, geoStatus }) {
       : geoStatus === 'downloading' ? 'Locating' : 'Location unavailable');
   setText($('d-distance'), km == null ? 'Unknown'
     : `About ${Math.round(km).toLocaleString('en')} km${homeName ? ` from ${homeName}` : ''}, great circle`);
-  setText($('d-in'), c.bytesIn == null ? 'Not reported by this system' : `${human(c.bytesIn)}   ${rate('↓', c.rateIn)}`);
-  setText($('d-out'), c.bytesOut == null ? 'Not reported by this system' : `${human(c.bytesOut)}   ${rate('↑', c.rateOut)}`);
+  setText($('d-in'), c.bytesIn == null ? 'Not reported by this system' : `${human(c.bytesIn)}   ${rate('↓', rates(c)[0])}`);
+  setText($('d-out'), c.bytesOut == null ? 'Not reported by this system' : `${human(c.bytesOut)}   ${rate('↑', rates(c)[1])}`);
 
   const [step, meaning] = gone && !udp ? [4, 'CLOSED: this connection has left the connection table.'] : STATES[c.state] ?? [-1, null];
   const passive = c.state === 'close-wait' || c.state === 'last-ack';

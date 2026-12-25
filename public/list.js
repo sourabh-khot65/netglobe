@@ -1,13 +1,14 @@
 // The connection list, grouped by app. A group is one header line (app, connections,
 // countries, total rate) that opens to show its connections. Only open groups have rows in
 // the page, and everything is updated in place once a second.
-import { el, endpoint, isPublic, phase, rate, remote, setText } from './util.js';
+import { appOf, el, endpoint, focusName, human, inFocus, isPublic, peerOf, phase, rate, remote, setText, watchHover } from './util.js';
 
 const $ = (id) => document.getElementById(id);
-const appOf = (c) => c.process || 'Unknown process';
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-// One app often holds many connections to the same server and port: they share a line.
-const peerOf = (c) => `${c.proto}|${c.remoteAddr}|${c.remotePort}`;
+// The rates shown are averages over this many seconds, and the order follows the same
+// numbers: what a line says and where it sits always agree, and neither jumps every second.
+const WINDOW = 5;
+const KINDS = { country: ['Country', 'in'], network: ['Network', 'on'], service: ['Service', 'using'] };
 
 // Shows a pair of rates: both, or one quiet "idle", or nothing when the system gives none.
 function showRates(l, rateIn, rateOut) {
@@ -43,13 +44,19 @@ function reorder(parent, wanted) {
   wanted.forEach((node, i) => { if (parent.children[i] !== node) parent.insertBefore(node, parent.children[i] ?? null); });
 }
 
-export function createList(root, onSelect) {
+// onSelect(id): a connection's row was chosen. onFocus(null): the focus chip was cleared.
+// onHover(test): the pointer or the keyboard focus is on a line; test says which
+// connections that line stands for, and is null when it is on none.
+export function createList(root, { onSelect, onFocus, onHover }) {
   const groups = new Map(); // app name -> group
   const open = new Set();   // names of the groups the user opened
-  const heat = new Map();   // connection id -> smoothed rate, for a calm order
+  const recent = new Map(); // connection id -> its last few [rateIn, rateOut]
+  const flow = new Map();   // connection id -> [rateIn, rateOut] averaged over them
   let connections = [];
   let status = {};
   let listening = 0;
+  let totals = new Map();   // app name -> [internet, local] bytes since the page opened
+  let focus = null;         // { kind, value } from a summary panel: only its connections show
   let selectedId = null;
   let scope = 'public';
   let proto = null;
@@ -97,6 +104,15 @@ export function createList(root, onSelect) {
     r.el.setAttribute('aria-pressed', String(c.id === selectedId));
   }
 
+  function showChip(shown) {
+    $('focus').hidden = !focus;
+    if (!focus) return;
+    setText($('focus-kind'), KINDS[focus.kind][0]);
+    setText($('focus-name'), focusName(focus));
+    setText($('focus-count'), count(shown, 'connection', 'connections'));
+    $('focus-clear').setAttribute('aria-label', `Clear the filter: ${focusName(focus)}`);
+  }
+
   // A closed connection fades for 2 s (in CSS), then its row goes.
   function closeRow(r) {
     r.el.classList.add('closing');
@@ -105,13 +121,17 @@ export function createList(root, onSelect) {
   }
 
   const inScope = (c) => scope === 'all' || isPublic(c) === (scope === 'public');
-  const matches = (c) => inScope(c) && (!proto || c.proto === proto)
+  const matches = (c) => inScope(c) && (!proto || c.proto === proto) && (!focus || inFocus(c, focus))
     && (!query || [c.process, c.remoteAddr, c.hostname, c.remotePort, c.service, c.proto, c.state, c.org, c.asn && `AS${c.asn}`, c.geo?.city, c.geo?.country, c.geo?.countryCode]
       .join(' ').toLowerCase().includes(query));
-  // The total of a rate over some connections, or null when the system reports none of them.
-  const total = (list, field) => (list.some((c) => c[field] != null) ? list.reduce((sum, c) => sum + (c[field] ?? 0), 0) : null);
+  // A rate (0: in, 1: out) summed over some connections, or null when the system reports
+  // it for none of them.
+  const total = (list, i) => (list.some((c) => flow.get(c.id)[i] != null) ? list.reduce((sum, c) => sum + (flow.get(c.id)[i] ?? 0), 0) : null);
+  const heat = (c) => (flow.get(c.id)[0] ?? 0) + (flow.get(c.id)[1] ?? 0);
 
-  function render() {
+  // closing: this is a new snapshot, so a row that is gone stands for connections that
+  // closed and fades out. After a change of filter the rows that no longer match just go.
+  function render(closing) {
     const found = new Map(); // app name -> its connections that pass the search and chips
     let shown = 0;
     for (const c of connections) {
@@ -124,41 +144,45 @@ export function createList(root, onSelect) {
 
     for (const [name, list] of found) {
       const g = group(name);
-      g.list = list.sort((a, b) => heat.get(b.id) - heat.get(a.id) || (a.id < b.id ? -1 : 1));
-      g.heat = list.reduce((sum, c) => sum + heat.get(c.id), 0);
-      g.rateIn = total(list, 'rateIn');
-      g.rateOut = total(list, 'rateOut');
+      g.list = list.sort((a, b) => heat(b) - heat(a) || (a.id < b.id ? -1 : 1));
+      g.rateIn = total(list, 0);
+      g.rateOut = total(list, 1);
+      g.heat = (g.rateIn ?? 0) + (g.rateOut ?? 0);
+      // The app's bytes since the page opened, for the kind of connection on show.
+      const [internet, localBytes] = totals.get(name) ?? [0, 0];
+      g.total = status.bytes === 'none' ? 0 : scope === 'public' ? internet : scope === 'local' ? localBytes : internet + localBytes;
       const countries = new Set(list.map((c) => c.geo?.countryCode || c.geo?.country).filter(Boolean)).size;
       const local = list.filter((c) => !isPublic(c)).length;
       setText(g.title, name);
       setText(g.second, [count(list.length, 'connection', 'connections'), countries && count(countries, 'country', 'countries'),
-        local && (local === list.length ? 'local' : `${local} local`)].filter(Boolean).join(' · '));
+        local && (local === list.length ? 'local' : `${local} local`), g.total > 0 && `${human(g.total)} session`].filter(Boolean).join(' · '));
       showRates(g, g.rateIn, g.rateOut);
 
-      // A search opens every group it finds something in: the matches are what was asked for.
-      g.isOpen = open.has(name) || !!query;
+      // A search or a focus opens every group it finds something in: the matches are what
+      // was asked for.
+      g.isOpen = open.has(name) || !!query || !!focus;
       g.el.setAttribute('aria-expanded', String(g.isOpen));
       const peers = new Map();
       for (const c of g.list) (peers.get(peerOf(c)) ?? peers.set(peerOf(c), []).get(peerOf(c))).push(c);
-      g.items = [...peers].map(([key, members]) => ({ key, members, rateIn: total(members, 'rateIn'), rateOut: total(members, 'rateOut'),
-        heat: members.reduce((sum, c) => sum + heat.get(c.id), 0) })).sort((a, b) => b.heat - a.heat || (a.key < b.key ? -1 : 1));
+      g.items = [...peers].map(([key, members]) => ({ key, members, rateIn: total(members, 0), rateOut: total(members, 1),
+        heat: members.reduce((sum, c) => sum + heat(c), 0) })).sort((a, b) => b.heat - a.heat || (a.key < b.key ? -1 : 1));
     }
-    const top = Math.max(1, ...[...groups.values()].flatMap((g) => g.items.map((item) => (item.rateIn ?? 0) + (item.rateOut ?? 0))));
+    const top = Math.max(1, ...[...groups.values()].flatMap((g) => g.items.map((item) => item.heat)));
     for (const g of groups.values()) {
       const live = new Set(g.isOpen ? g.items.map((item) => item.key) : []);
       for (const [key, r] of g.rows) {
         if (live.has(key)) continue;
         g.rows.delete(key);
-        if (g.isOpen) closeRow(r); else r.el.remove();
+        if (g.isOpen && closing) closeRow(r); else r.el.remove();
       }
       if (g.isOpen) for (const item of g.items) fillRow(row(g, item.key), item, top);
     }
-    const most = Math.max(1, ...[...groups.values()].map((g) => (g.rateIn ?? 0) + (g.rateOut ?? 0)));
+    const most = Math.max(1, ...[...groups.values()].map((g) => g.heat));
 
     // Nothing is moved under the pointer or the keyboard focus; new lines go to the end.
     const busy = root.matches(':hover') || root.querySelector(':focus-visible');
     const place = (parent, wanted) => (busy ? parent.append(...wanted.filter((node) => !node.parentNode)) : reorder(parent, wanted));
-    const ordered = [...groups.values()].sort((a, b) => (sort === 'name' && a.name.localeCompare(b.name))
+    const ordered = [...groups.values()].sort((a, b) => (sort === 'name' && a.name.localeCompare(b.name)) || (sort === 'total' && b.total - a.total)
       || b.heat - a.heat || b.list.length - a.list.length || a.name.localeCompare(b.name));
     place(root, ordered.map((g) => g.box));
     for (const g of ordered) {
@@ -171,9 +195,11 @@ export function createList(root, onSelect) {
     const empty = $('empty');
     empty.hidden = shown > 0;
     setText(empty, !connections.length ? 'No connections right now.'
-      : query || proto ? 'Nothing matches the search and filters.'
+      : focus && !connections.some((c) => inFocus(c, focus)) ? `Nothing ${KINDS[focus.kind][1]} ${focusName(focus)} right now.`
+      : query || proto || focus ? 'Nothing matches the search and filters.'
         : scope === 'public' ? 'No internet connections right now. Local ones are under Local.' : 'No local connections right now.');
     setText($('panel-sub'), `${count(groups.size, 'app', 'apps')} · ${listening} listening`);
+    showChip(shown);
   }
 
   root.addEventListener('click', (e) => {
@@ -192,6 +218,15 @@ export function createList(root, onSelect) {
     if (next) { next.focus(); e.preventDefault(); }
   });
   $('search').addEventListener('input', (e) => { query = e.target.value.trim().toLowerCase(); render(); });
+  $('focus-clear').addEventListener('click', () => {
+    $('scopes').querySelector('[aria-pressed="true"]').focus(); // the chip is about to go; keep the keyboard's place
+    onFocus(null);
+  });
+  watchHover(root, (button) => {
+    const g = button && [...groups.values()].find((group) => group.box.contains(button));
+    const key = g && [...g.rows].find(([, r]) => r.el === button)?.[0];
+    onHover(g && (key || button === g.el) ? (c) => appOf(c) === g.name && (!key || peerOf(c) === key) && matches(c) : null);
+  });
 
   // Each strip of chips holds one value. The protocol chips can also be switched off again.
   function chips(id, set) {
@@ -203,23 +238,31 @@ export function createList(root, onSelect) {
       render();
     });
   }
-  chips('scopes', (value) => (scope = value));
+  chips('scopes', (value) => {
+    scope = value;
+    if (focus && value === 'local') onFocus(null); // a focus is about internet connections only
+    return value;
+  });
   chips('protos', (value) => (proto = proto === value ? null : value));
   chips('sorts', (value) => (sort = value));
 
   return {
-    update(list, newStatus, listeningCount) {
+    // appTotals: app name -> [internet, local] bytes since the page opened.
+    update(list, newStatus, listeningCount, appTotals) {
       connections = list;
       status = newStatus;
       listening = listeningCount;
+      totals = appTotals;
       const live = new Set();
       for (const c of list) {
         live.add(c.id);
-        const now = (c.rateIn ?? 0) + (c.rateOut ?? 0);
-        heat.set(c.id, (heat.get(c.id) ?? now) * 0.7 + now * 0.3);
+        const samples = recent.get(c.id) ?? recent.set(c.id, []).get(c.id);
+        if (samples.push([c.rateIn, c.rateOut]) > WINDOW) samples.shift();
+        flow.set(c.id, [0, 1].map((i) => (c[i ? 'rateOut' : 'rateIn'] == null ? null
+          : Math.round(samples.reduce((sum, sample) => sum + (sample[i] ?? 0), 0) / samples.length))));
       }
-      for (const id of heat.keys()) if (!live.has(id)) heat.delete(id);
-      render();
+      for (const id of recent.keys()) if (!live.has(id)) { recent.delete(id); flow.delete(id); }
+      render(true);
       // Start with the busiest app open, so the first look shows what a group holds.
       if (!started && groups.size) { open.add([...groups.values()].find((g) => g.box === root.firstElementChild).name); render(); }
       started = true;
@@ -230,9 +273,21 @@ export function createList(root, onSelect) {
       selectedId = id;
       const c = connections.find((item) => item.id === id);
       if (c) open.add(appOf(c));
+      if (c && focus && !inFocus(c, focus)) onFocus(null); // outside the focus: drop it, so the row can show
       if (c && !inScope(c)) $('scopes').lastElementChild.click(); // outside the current view: show all
       else render();
       if (c) groups.get(appOf(c))?.rows.get(peerOf(c))?.el.scrollIntoView({ block: 'nearest' });
+    },
+
+    // A connection's [rateIn, rateOut] as the list shows them (averaged), so that the detail
+    // card says what its row says. One that has closed keeps its last sample.
+    rates: (c) => flow.get(c.id) ?? [c.rateIn, c.rateOut],
+
+    // Shows only the connections of one country, network or service; null shows all again.
+    focus(next) {
+      focus = next;
+      if (focus && scope === 'local') $('scopes').firstElementChild.click(); // they are all under Internet
+      else render();
     },
   };
 }

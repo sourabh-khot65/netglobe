@@ -28,6 +28,17 @@ Press Ctrl+C to stop.
 | `--help` | Show the flags. |
 | `--version` | Show the version. |
 
+In the dashboard:
+
+- Click a line in Top countries, Top networks or By service to narrow the list
+  and the globe to it. Click it again, or press Esc, to show everything.
+- Click a connection, or a dot on the globe, for its details. A line that
+  stands for several connections to one server lists each of them.
+- Point at an app or a connection in the list to light up its arcs.
+- "This session" totals count bytes since the page was opened; a reload
+  starts them again.
+- Keys: `/` search, `H` hide the panels, Esc undo the last choice.
+
 ## What each system shows
 
 netglobe asks the tool that ships with each operating system, so the detail differs:

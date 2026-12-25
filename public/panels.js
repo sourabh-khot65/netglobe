@@ -2,17 +2,28 @@
 // activity feed. All of them are about internet (public) connections only: loopback and
 // local-network chatter would drown the picture. Worked out from the snapshots and kept in
 // memory only.
-import { el, human, isPublic, portText, remote, setText, shortOrg } from './util.js';
+import { FACETS, SERVICES, el, human, isPublic, portText, remote, setText } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 const HISTORY = 60; // seconds on the chart
 const ROWS = 5;     // lines per ranking
 const FEED = 30;    // lines kept in the feed
 const SERIES = [['down', '63, 224, 255'], ['up', '255, 159, 67']]; // field, colour as r, g, b
-const SERVICES = ['HTTPS', 'HTTPS (QUIC)', 'DNS', 'SSH', 'Other'];
 
 const history = [];     // { down, up } per snapshot, newest last
 const heat = new Map(); // list id -> smoothed values, so lines do not swap places every second
+let focus = null;       // the line the list and the globe are narrowed to: { kind, value }
+
+// A line of a panel is a button: choosing it narrows the list and the globe to it.
+function choice(kind, ...parts) {
+  const button = el('button');
+  button.type = 'button';
+  button.dataset.kind = kind;
+  button.append(...parts);
+  const item = el('li');
+  item.append(button);
+  return item;
+}
 
 // Rounds up to 1, 2 or 5 times a power of ten: a tidy top for the chart's scale.
 function niceMax(value) {
@@ -90,8 +101,8 @@ function tally(connections, keyOf) {
 // Fills a ranking in place: the busiest first, then the ones with most connections. Each
 // line has a block as long as its share of connections and, along its bottom edge, a line
 // as long as its share of traffic. Traffic is smoothed over a few seconds, so the order
-// and the numbers stay readable.
-function ranking(list, items, byCount) {
+// and the numbers stay readable. kind: what a line is, 'country' or 'network'.
+function ranking(list, kind, items, byCount) {
   const smooth = heat.get(list.id) ?? heat.set(list.id, new Map()).get(list.id);
   const live = new Set(items.map((item) => item.name));
   for (const key of smooth.keys()) if (!live.has(key)) smooth.delete(key);
@@ -99,17 +110,22 @@ function ranking(list, items, byCount) {
     item.heat = (smooth.get(item.name) ?? item.bytes) * 0.7 + item.bytes * 0.3;
     smooth.set(item.name, item.heat);
   }
-  const ranked = items.sort((a, b) => b.heat - a.heat || b.count - a.count || a.name.localeCompare(b.name)).slice(0, ROWS);
+  items.sort((a, b) => b.heat - a.heat || b.count - a.count || a.name.localeCompare(b.name));
+  // No line changes places under the pointer or the keyboard focus: a click must land on
+  // the name it was aimed at.
+  if (list.matches(':hover') || list.querySelector(':focus-visible')) {
+    const was = [...list.children].map((item) => item.firstChild.dataset.value);
+    const slot = (item) => (was.includes(item.name) ? was.indexOf(item.name) : ROWS);
+    items.sort((a, b) => slot(a) - slot(b));
+  }
+  const ranked = items.slice(0, ROWS);
   const mostCount = Math.max(...items.map((item) => item.count), 1);
   const mostHeat = Math.max(...items.map((item) => item.heat), 1);
   while (list.childElementCount > ranked.length) list.lastChild.remove();
   ranked.forEach((item, i) => {
-    let row = list.children[i];
-    if (!row) {
-      row = el('li');
-      row.append(el('i', 'share'), el('i', 'flow'), el('span', 'name'), el('span', 'count mono'), el('span', 'value mono'));
-      list.append(row);
-    }
+    if (!list.children[i]) list.append(choice(kind, el('i', 'share'), el('i', 'flow'), el('span', 'name'), el('span', 'count mono'), el('span', 'value mono')));
+    const row = list.children[i].firstChild;
+    row.dataset.value = item.name;
     const [share, flow, name, count, value] = row.children;
     share.style.transform = `scaleX(${(item.count / mostCount).toFixed(3)})`;
     flow.style.transform = `scaleX(${(item.heat / mostHeat).toFixed(3)})`;
@@ -130,6 +146,16 @@ function feedLine(kind, c, geoStatus, at) {
     el('span', 'mono', portText(c)),
   );
   return line;
+}
+
+// Presses the line the list and the globe are narrowed to; null presses none. The other
+// parts of the service strip fade while one service is chosen.
+export function showFocus(next) {
+  focus = next;
+  for (const button of document.querySelectorAll('#left button[data-kind]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.kind === focus?.kind && button.dataset.value === focus.value));
+  }
+  [...$('services').children].forEach((part, i) => part.classList.toggle('off', focus?.kind === 'service' && SERVICES[i] !== focus.value));
 }
 
 // snap: a snapshot. internet: its public connections. opened, closed: the public
@@ -153,23 +179,23 @@ export function updatePanels(snap, internet, opened, closed) {
   if (!byCount) drawChart();
 
   for (const small of document.querySelectorAll('.by')) setText(small, byCount ? 'connections' : 'connections · traffic');
-  ranking($('countries'), tally(internet, (c) => c.geo?.country || c.geo?.countryCode), byCount);
-  ranking($('networks'), tally(internet, (c) => shortOrg(c.org)), byCount);
+  ranking($('countries'), 'country', tally(internet, FACETS.country), byCount);
+  ranking($('networks'), 'network', tally(internet, FACETS.network), byCount);
 
-  const counts = SERVICES.map((name) => internet.filter((c) => (SERVICES.includes(c.service) ? c.service : 'Other') === name).length);
+  const counts = SERVICES.map((name) => internet.filter((c) => FACETS.service(c) === name).length);
   const segments = $('services');
   const key = $('services-key');
   SERVICES.forEach((name, i) => {
     if (!segments.children[i]) {
       segments.append(el('i', `s${i}`));
-      const item = el('li');
-      item.append(el('i', `s${i}`), el('span', '', name.replace('HTTPS (QUIC)', 'QUIC')), el('b', 'mono'));
-      key.append(item);
+      key.append(choice('service', el('i', `s${i}`), el('span', '', name.replace('HTTPS (QUIC)', 'QUIC')), el('b', 'mono')));
+      key.children[i].firstChild.dataset.value = name;
     }
     segments.children[i].style.flexGrow = counts[i];
-    setText(key.children[i].lastChild, String(counts[i]));
+    setText(key.children[i].firstChild.lastChild, String(counts[i]));
     key.children[i].classList.toggle('zero', !counts[i]);
   });
+  showFocus(focus);
 
   const feed = $('feed');
   const events = [...opened.map((c) => ['opened', c]), ...closed.map((c) => ['closed', c])];

@@ -37,7 +37,11 @@ const CITIES = [
   ['Dubai', 'United Arab Emirates', 'AE', 25.2, 55.27], ['Mumbai', 'India', 'IN', 19.08, 72.88],
   ['Singapore', 'Singapore', 'SG', 1.35, 103.82], ['Tokyo', 'Japan', 'JP', 35.68, 139.69],
   ['Seoul', 'South Korea', 'KR', 37.57, 126.98], ['Sydney', 'Australia', 'AU', -33.87, 151.21],
+  // As the location database has them: a district in brackets, and one city under two points.
+  ['Seattle (Downtown Seattle)', 'United States', 'US', 47.61, -122.33], ['Mumbai', 'India', 'IN', 19.23, 72.98],
 ];
+// One app holding several connections to one server and port: they share a line in the list.
+const SHARED = { process: 'claude', city: 16, addr: '2001:db8:6bc0:19f2:c5a6:6564:158d:10', port: 443, owner: ['Anthropic, PBC', 399358] };
 const PROCESSES = ['Google Chrome', 'Slack', 'Spotify', 'node', 'git-remote-http', 'Dropbox',
   'zoom.us', 'Mail', 'Visual Studio Code', 'curl', 'ssh', 'claude', 'my app, v2', HOSTILE];
 // Network owner and AS number, as the owner database spells them. null: not in the database.
@@ -46,7 +50,7 @@ const ORGS = [['Google LLC', 15169], ['Amazon.com, Inc.', 16509], ['Cloudflare, 
   ['Apple Inc.', 714], ['GitHub, Inc.', 36459], ['Bharti Airtel Ltd.', 9498], ['Hetzner Online GmbH', 24940],
   ['Zoom Video Communications, Inc', 30103], [HOSTILE, 64500], null];
 // quiet: most connections land in a handful of places, the first ones most of all.
-const QUIET_CITIES = [11, 11, 11, 12, 12, 12, 4, 4, 5, 0, 0, 1, 15, 6];
+const QUIET_CITIES = [11, 11, 11, 12, 12, 12, 4, 4, 5, 0, 0, 1, 15, 6, 16, 17, 17];
 const SERVICES = { 22: 'SSH', 53: 'DNS', 80: 'HTTP', 443: 'HTTPS', 993: 'IMAPS', 5353: 'mDNS' };
 // How a TCP connection ends: we close first (and wait in TIME-WAIT), or the peer does.
 const ACTIVE_CLOSE = ['fin-wait-1', 'fin-wait-2', 'time-wait', 'closed'];
@@ -77,21 +81,22 @@ function makeWorld(flags) {
   // spec: a LOCAL row. burst: { city, process } for several connections opened together.
   function open(spec, burst) {
     const n = serial++;
-    const city = burst?.city ?? CITIES[quiet ? pick(QUIET_CITIES) : n < CITIES.length ? n : rand(CITIES.length)]; // otherwise every city at least once
+    const process = spec ? spec[4] : burst?.process ?? PROCESSES[n % PROCESSES.length];
+    const shared = !spec && !burst && process === SHARED.process;
+    const city = burst?.city ?? CITIES[shared ? SHARED.city : quiet ? pick(QUIET_CITIES) : n < CITIES.length ? n : rand(CITIES.length)]; // otherwise every city at least once
     // Each place is served by three owners at most, as real places are by a few big networks.
-    const owner = ORGS[(CITIES.indexOf(city) * 5 + n % 3) % ORGS.length];
+    const owner = shared ? SHARED.owner : ORGS[(CITIES.indexOf(city) * 5 + n % 3) % ORGS.length];
     const v6 = !spec && Math.random() < 0.25;
-    const proto = spec ? spec[2] : Math.random() < 0.2 ? 'udp' : 'tcp';
-    const remotePort = spec ? spec[1] : proto === 'udp' ? pick([443, 443, 443, 53]) : pick([443, 443, 443, 443, 443, 80, 22, 993, 8443]);
-    const remoteAddr = spec ? spec[0]
+    const proto = spec ? spec[2] : !shared && Math.random() < 0.2 ? 'udp' : 'tcp';
+    const remotePort = spec ? spec[1] : shared ? SHARED.port : proto === 'udp' ? pick([443, 443, 443, 53]) : pick([443, 443, 443, 443, 443, 80, 22, 993, 8443]);
+    const remoteAddr = spec ? spec[0] : shared ? SHARED.addr
       : v6 ? `2001:db8:${rand(65536).toString(16)}::${(1 + rand(4000)).toString(16)}`
         : `${pick(['203.0.113', '198.51.100', '192.0.2'])}.${1 + rand(250)}`;
     // The source address a real stack would pick: same family and reach as the remote.
     const localAddr = remoteAddr === '127.0.0.1' || remoteAddr === '::1' ? remoteAddr
       : remoteAddr.startsWith('fe80:') ? 'fe80::aede:48ff:fe00:1122'
-        : remoteAddr.includes(':') ? '2001:db8:1::23' : '192.168.1.23';
+        : remoteAddr.includes(':') ? '2001:db8:4900:c8f9:19f2:c5a6:6564:158d' : '192.168.1.23';
     const localPort = 49152 + rand(16000);
-    const process = spec ? spec[4] : burst?.process ?? PROCESSES[n % PROCESSES.length];
     const pid = spec ? 300 + locals.indexOf(spec) : 1000 + PROCESSES.indexOf(process);
     return {
       id: `${proto}|${localAddr}:${localPort}|${remoteAddr}:${remotePort}|${pid}`,
@@ -108,7 +113,7 @@ function makeWorld(flags) {
       geo: spec ? null : { city: city[0], country: city[1], countryCode: city[2], lat: city[3], lon: city[4] },
       org: spec ? null : owner?.[0] ?? null, asn: spec ? null : owner?.[1] ?? null,
       // Mock-only: how busy it gets, whether it mostly uploads, and its way out.
-      peak: burst ? 2e6 : quiet ? (Math.random() < (spec ? 0.05 : 0.1) ? pick([600, 3e3, 2e4, 2e5]) : 0) : pick([0, 0, 2e3, 2e4, 2e4, 3e5, 4e6]),
+      peak: burst ? 2e6 : shared ? pick([0, 600, 2e4]) : quiet ? (Math.random() < (spec ? 0.05 : 0.1) ? pick([600, 3e3, 2e4, 2e5]) : 0) : pick([0, 0, 2e3, 2e4, 2e4, 3e5, 4e6]),
       uploads: Math.random() < 0.2,
       ending: null, ttl: burst ? 6 + rand(4) : Infinity, born: tick,
     };

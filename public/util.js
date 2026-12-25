@@ -50,15 +50,35 @@ export const isPublic = (c) => c.scope === 'public';
 // places. The detail card shows the full name.
 export const shortOrg = (org) => (org ? String(org).replace(/,?\s+(inc|llc|ltd|corporation|corp)\.?$/i, '') : null);
 
+// "San Francisco (Financial District)" -> "San Francisco": a city without its district, for
+// tight places. The detail card shows the full name.
+export const shortCity = (city) => (city ? String(city).replace(/\s*\([^)]*\)\s*$/, '') || String(city) : null);
+
 // Where a connection goes, as short text: "Dublin, IE", "Private network", "locating".
 export function where(c, geoStatus) {
   if (!isPublic(c)) return SCOPES[c.scope] ?? c.scope;
-  if (c.geo) return [c.geo.city, c.geo.countryCode || c.geo.country].filter(Boolean).join(', ') || 'Unknown place';
+  if (c.geo) return [shortCity(c.geo.city), c.geo.countryCode || c.geo.country].filter(Boolean).join(', ') || 'Unknown place';
   return geoStatus === 'downloading' ? 'locating' : 'location unavailable';
 }
 
 // Who and where: "Amazon.com · Dublin, IE". Just the place when the owner is not known.
 export const remote = (c, geoStatus) => [shortOrg(c.org), where(c, geoStatus)].filter(Boolean).join(' · ');
+
+// The app a connection belongs to, and the server it talks to. One app often holds many
+// connections to the same server and port: they share a line in the list.
+export const appOf = (c) => c.process || 'Unknown process';
+export const peerOf = (c) => `${c.proto}|${c.remoteAddr}|${c.remotePort}`;
+
+// What the summary panels group internet connections by. A focus is one value of one of
+// these, { kind, value }: it picks out exactly the connections its panel line counted.
+export const SERVICES = ['HTTPS', 'HTTPS (QUIC)', 'DNS', 'SSH', 'Other'];
+export const FACETS = {
+  country: (c) => c.geo?.country || c.geo?.countryCode || null,
+  network: (c) => shortOrg(c.org),
+  service: (c) => (SERVICES.includes(c.service) ? c.service : 'Other'),
+};
+export const inFocus = (c, focus) => isPublic(c) && FACETS[focus.kind](c) === focus.value;
+export const focusName = (focus) => (focus.kind === 'service' && focus.value === 'Other' ? 'Other services' : focus.value);
 
 // "TCP 443 HTTPS", "UDP 443 HTTPS (QUIC)", "TCP 50123"
 export const portText = (c) => `${String(c.proto).toUpperCase()} ${c.remotePort}${c.service ? ` ${c.service}` : ''}`;
@@ -80,3 +100,12 @@ export function phase(c) {
 }
 
 export const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+
+// Tells onChange which button inside root the pointer is on or the keyboard focus is in,
+// and null when it is on none.
+export function watchHover(root, onChange) {
+  let current = null;
+  const set = (button) => { if (button !== current) onChange(current = button); };
+  for (const type of ['pointerover', 'focusin']) root.addEventListener(type, (e) => set(e.target.closest('button')));
+  for (const type of ['pointerleave', 'focusout']) root.addEventListener(type, () => set(null));
+}

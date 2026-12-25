@@ -1,7 +1,7 @@
 // The globe scene: earth at night, atmosphere, the countries in use lit up, and for every
 // remote place a glowing dot and two arc lanes (one for data coming in, one for data going
 // out), plus rings, city labels and hover tooltips. Drawn by globe.gl (window.Globe).
-import { el, human, placeKey, reducedMotion, shortOrg } from './util.js';
+import { el, human, placeKey, reducedMotion, shortCity, shortOrg } from './util.js';
 
 const DOWN = [63, 224, 255];  // cyan: download, dashes travel towards home
 const UP = [255, 159, 67];    // orange: upload, dashes travel away from home
@@ -24,6 +24,14 @@ const MAX_ARCS = 150; // lanes drawn, and places given a dot
 const MAX_LABELS = 14; // places given a marker; a name shows only where it fits
 const MAX_RINGS = 12;
 const FADE_MS = 2000;
+// How much of its strength a place keeps when it is not what is being looked at: outside
+// the focus, not what the pointer is on in the panels, or not the selected place.
+const UNFOCUSED = 0.16;
+const UNHOVERED = 0.42;
+const UNSELECTED = 0.3;
+// The wash and the border of a country in use: as usual, picked out, and behind a pick.
+const CAP = ['rgba(96, 150, 255, 0.17)', 'rgba(120, 170, 255, 0.42)', 'rgba(96, 150, 255, 0.07)'];
+const BORDER = ['rgba(150, 195, 255, 0.85)', 'rgba(205, 228, 255, 1)', 'rgba(150, 195, 255, 0.32)'];
 const ADDITIVE = 2; // THREE.AdditiveBlending: overlapping arcs add up to a glow
 
 const radians = (deg) => (deg * Math.PI) / 180;
@@ -72,6 +80,12 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
   let pulses = [];
   let home = null;
   let selectedKey = null;
+  let last = [];          // the connections of the last snapshot
+  let focusTest = null;   // (connection) => it is in the focus; null when there is no focus
+  let hoverTest = null;   // the same, for the line the pointer is on in the panels
+  let hovering = false;   // a place on the globe passes hoverTest
+  let picked = new Set(); // codes of the countries the hover, or else the focus, reaches
+  let hoverTimer;
   let seenIds = null;
   let canSetHome = false;
   let dragging = false;
@@ -123,7 +137,9 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
     .pointsTransitionDuration(0).pointAltitude(0.008)
     // Countries in use: a faint wash and a bright border, lying just above the surface.
     .polygonsTransitionDuration(0).polygonAltitude(0.003)
-    .polygonCapColor(() => 'rgba(96, 150, 255, 0.17)').polygonSideColor(() => null).polygonStrokeColor(() => 'rgba(150, 195, 255, 0.85)')
+    .polygonSideColor(() => null)
+    .polygonCapColor((country) => CAP[picked.size ? (picked.has(country.code) ? 1 : 2) : 0])
+    .polygonStrokeColor((country) => BORDER[picked.size ? (picked.has(country.code) ? 1 : 2) : 0])
     .pointColor((dot) => dot.color).pointRadius((dot) => dot.radius)
     .ringColor((ring) => (t) => rgba(ring.rgb, 0.9 * (1 - t)))
     .ringMaxRadius((ring) => ring.max).ringPropagationSpeed((ring) => ring.speed).ringRepeatPeriod((ring) => ring.repeat)
@@ -131,7 +147,7 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
 
   const controls = globe.controls();
   controls.autoRotateSpeed = 0.35;
-  const rotate = () => { controls.autoRotate = !reducedMotion.matches && !selectedKey && !dragging; };
+  const rotate = () => { controls.autoRotate = !reducedMotion.matches && !selectedKey && !focusTest && !dragging; };
   // Auto-rotation stops while you drag or zoom and picks up again a few seconds later.
   controls.addEventListener('start', () => { clearTimeout(resumeTimer); dragging = true; rotate(); });
   controls.addEventListener('end', () => { resumeTimer = setTimeout(() => { dragging = false; rotate(); }, 4000); });
@@ -167,6 +183,7 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
   function placeLabels() {
     const bounds = container.getBoundingClientRect();
     const taken = obstacles().map((node) => node.getBoundingClientRect());
+    const named = new Set(); // two places can share a name (two parts of one city): it shows once
     // Read every position first and change classes after, so the page is laid out once.
     const found = pinned.map((p) => (p.el.isConnected && p.el.style.display !== 'none' // the library hides markers behind the globe
       ? { p, at: p.el.getBoundingClientRect(), width: p.el.lastChild.offsetWidth + 16 } : { p }));
@@ -179,7 +196,8 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
         };
         const sides = [fits(at.x + 6), fits(at.x - 6 - width)];
         if (p.el.classList.contains('flip')) sides.reverse(); // stay on the side it is on, if that still fits
-        box = sides[0] ?? sides[1];
+        box = named.has(p.name) ? null : sides[0] ?? sides[1];
+        if (box) named.add(p.name);
         p.el.classList.toggle('flip', !!box && box.right < at.x);
         taken.push(box ?? { left: at.x - 6, right: at.x + 6, top: at.y - 6, bottom: at.y + 6 });
       }
@@ -209,9 +227,12 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
       dot.place = p ?? null;
       if (!p) { dot.color = null; return; }
       const selected = p.key === selectedKey;
+      const lit = selected || (hovering && p.hot);
       const fade = p.closedAt ? Math.max(0, 1 - (now - p.closedAt) / FADE_MS) : 1;
       if (fade > 0 && fade < 1) fading = true;
-      const dim = (selected ? 1 : selectedKey ? 0.3 : 1) * fade;
+      // Only colours change here, so a focus or a hover never rebuilds a lane's shape.
+      p.back = lit ? 1 : Math.min(focusTest && !p.focused ? UNFOCUSED : 1, hovering ? UNHOVERED : 1);
+      const dim = Math.min(p.back, !lit && selectedKey ? UNSELECTED : 1) * fade;
       for (const lane of p.lanes) {
         const flow = (lane.up ? p.rateOut : p.rateIn) ?? 0;
         // A place with nothing moving keeps one soft, still lane.
@@ -219,7 +240,7 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
         // An idle lane is a steady line you can plainly see; with no byte counts, the
         // number of connections sets how strong it is.
         const level = flow ? levelOf(lane.up ? p.smoothOut : p.smoothIn, top) : byCount ? p.level : 0;
-        const alpha = (selected ? 1 : ALPHA[level]) * dim;
+        const alpha = (lit ? 1 : ALPHA[level]) * dim;
         const rgb = flow ? (lane.up ? UP : DOWN) : IDLE;
         // Dim where the data comes from, bright where it is going.
         lane.colors = flow ? [rgba(rgb, alpha * 0.2), rgba(rgb, alpha)] : rgba(rgb, alpha);
@@ -228,26 +249,28 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
         (lane.up === p.up ? lanes : second).push(lane);
       }
       const rgb = p.moving ? (p.up ? UP : DOWN) : IDLE;
-      Object.assign(dot, { lat: p.lat, lng: p.lng, color: rgba(rgb, fade), radius: dotRadius(p.count || 1) * (selected ? 1.6 : 1) });
+      Object.assign(dot, { lat: p.lat, lng: p.lng, color: rgba(rgb, fade * Math.min(1, p.back * 1.6)), radius: dotRadius(p.count || 1) * (selected ? 1.6 : 1) });
     });
 
     lanes.push(...second.slice(0, MAX_ARCS - lanes.length));
 
-    // Markers: home, the selected place and the busiest few. Their names are placed after.
+    // Markers: home, the selected place, the places in focus and the busiest few. Their
+    // names are placed after.
     const selected = places.get(selectedKey);
-    const marked = [...new Set([selected, ...shown])].filter((p) => p?.count).slice(0, MAX_LABELS);
+    const marked = [...new Set([selected, ...(focusTest ? shown.filter((p) => p.focused) : []), ...shown])].filter((p) => p?.count).slice(0, MAX_LABELS);
     for (const p of marked) {
       p.el ??= pin('place');
       p.el.classList.toggle('selected', p === selected);
       p.el.classList.toggle('up', p.moving && p.up);
       p.el.classList.toggle('idle', !p.moving);
-      const name = p.city || p.country || 'Unknown place';
-      p.el.lastChild.textContent = p === selected ? `${name} · ${p.count}` : name;
+      p.el.classList.toggle('back', p.back < 1);
+      p.name = shortCity(p.city) || p.country || 'Unknown place';
+      p.el.lastChild.textContent = p === selected ? `${p.name} · ${p.count}` : p.name;
     }
     if (home) {
-      Object.assign(homePin, home);
+      Object.assign(homePin, home, { name: home.city || 'You' });
       Object.assign(homeRing, home);
-      homePin.el.lastChild.textContent = home.city || 'You';
+      homePin.el.lastChild.textContent = homePin.name;
     }
     pinned = home ? [homePin, ...marked] : marked;
 
@@ -275,7 +298,7 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
     send('pointsData', dots, dots.map((dot) => (dot.color ? `${dot.lat},${dot.lng},${dot.radius},${dot.color}` : '')).join());
     send('ringsData', rings, rings.map((ring) => `${ring.lat},${ring.lng},${ring.rgb},${ring.at}`).join());
     send('htmlElementsData', pinned, at + pinned.map((p) => p.key).join());
-    if (countries) send('polygonsData', codes.map((code) => countries.get(code)).filter(Boolean), codes.join());
+    if (countries) send('polygonsData', codes.map((code) => countries.get(code)).filter(Boolean), `${codes}|${[...picked].sort()}`);
     rotate();
     relabel();
 
@@ -285,12 +308,31 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
   }
   reducedMotion.addEventListener('change', draw);
 
+  // Works out which places, and which countries, the focus and the hover pick out.
+  function mark() {
+    for (const p of places.values()) p.focused = p.hot = false;
+    const reached = [new Set(), new Set()]; // country codes: by the focus, by the hover
+    [focusTest, hoverTest].forEach((test, i) => {
+      if (!test) return;
+      for (const c of last) {
+        const p = places.get(placeKey(c.geo));
+        if (!p || !test(c)) continue;
+        p[i ? 'hot' : 'focused'] = true;
+        if (c.geo.countryCode) reached[i].add(c.geo.countryCode);
+      }
+    });
+    // A line with nothing on the globe (a local app, say) leaves the globe as it is.
+    hovering = reached[1].size > 0 || [...places.values()].some((p) => p.hot);
+    picked = hovering ? reached[1] : reached[0];
+  }
+
   return {
     // connections: a snapshot's list. newHome: { lat, lon, city } or null.
     // noBytes: there are no byte counts, so rank places and weigh lanes by connection count.
     // mayPickHome: a click on the globe sets your position.
     update(connections, newHome, { noBytes, mayPickHome }) {
       const now = Date.now();
+      last = connections;
       canSetHome = mayPickHome;
       byCount = noBytes;
       if (newHome && (!home || home.lat !== newHome.lat || home.lng !== newHome.lon)) {
@@ -354,6 +396,7 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
       const busiest = Math.max(1, ...shown.map((p) => Math.max(p.smoothIn ?? 0, p.smoothOut ?? 0)));
       top = Math.max(busiest, top * 0.9);
       for (const p of shown) p.level = byCount ? Math.min(4, 1 + Math.floor(Math.log2(p.count || 1))) : levelOf(Math.max(p.smoothIn, p.smoothOut), top);
+      mark();
       draw();
     },
 
@@ -366,6 +409,26 @@ export function createGlobe(container, { onPick, onSetHome, frame, obstacles }) 
       const p = places.get(key);
       if (p) globe.pointOfView({ lat: p.lat, lng: p.lng }, reducedMotion.matches ? 0 : 900);
       draw();
+    },
+
+    // Narrows the globe to the connections that pass test, and flies to the busiest place
+    // among them: everything else is dimmed. null shows all again.
+    focus(test) {
+      focusTest = test;
+      mark();
+      const p = shown.find((place) => place.focused && place.count);
+      if (p) globe.pointOfView({ lat: p.lat, lng: p.lng }, reducedMotion.matches ? 0 : 900);
+      draw();
+    },
+
+    // Brightens the connections that pass test (what the pointer is on in the panels) and
+    // dims the rest a little; null ends it. Pointers move fast, so the globe follows once
+    // one has rested for a moment.
+    hover(test) {
+      if (!test && !hoverTest) return;
+      hoverTest = test;
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(() => { mark(); draw(); }, 70);
     },
 
     // Great-circle distance from home to a location, in km, or null when either is unknown.
