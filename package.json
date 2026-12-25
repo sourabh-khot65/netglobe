@@ -1,7 +1,28 @@
 {
   "name": "netglobe",
   "version": "0.1.0",
-  "description": "See where your device's network traffic goes, live, on a globe. Runs locally.",
+  "description": "A top for where your sockets go: every open connection on your machine, its far end located and drawn live on a globe. Runs locally.",
+  "keywords": [
+    "network",
+    "connections",
+    "sockets",
+    "netstat",
+    "nettop",
+    "ss",
+    "geoip",
+    "asn",
+    "globe",
+    "traffic",
+    "monitor",
+    "cli"
+  ],
+  "author": "Sourabh Khot",
+  "homepage": "https://github.com/sourabh-khot65/netglobe#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sourabh-khot65/netglobe.git"
+  },
+  "bugs": "https://github.com/sourabh-khot65/netglobe/issues",
   "type": "module",
   "bin": {
     "netglobe": "bin/netglobe.js"

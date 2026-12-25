@@ -9,7 +9,7 @@ import { createHome } from '../src/home.js'
 import { createNames } from '../src/names.js'
 import { createServer } from '../src/server.js'
 
-const usage = `netglobe: see where your device's network traffic goes, live, on a globe.
+const usage = `netglobe: every open connection on this machine, its far end drawn live on a globe.
 
 Usage: netglobe [options]
 

@@ -1,6 +1,7 @@
 # netglobe
 
-A `top` for where your sockets go.
+A `top` for where your sockets go. Every connection has a near end, which is
+you, and a far end. This shows you the far ends.
 
 netglobe reads the open connections from your operating system once a second,
 looks up where the far end of each one is and whose network it sits in, and
@@ -14,6 +15,11 @@ npx netglobe
 Node 20 or newer. No root, no packet capture, no account, no API key. The first
 run downloads two databases (about 64 MB together); after that it works offline.
 The dashboard opens at `http://127.0.0.1:4730`. Ctrl+C stops it.
+
+![The dashboard: totals across the top, the globe in the middle, connections grouped by app on the right](docs/dashboard.png)
+
+The picture shows made-up traffic from `scripts/mock-server.js`, with
+addresses from the documentation ranges.
 
 ## What you get
 
