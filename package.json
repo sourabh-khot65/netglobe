@@ -1,6 +1,6 @@
 {
   "name": "netglobe",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A top for where your sockets go: every open connection on your machine, its far end located and drawn live on a globe. Runs locally.",
   "keywords": [
     "network",
