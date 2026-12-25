@@ -1,0 +1,5 @@
+    1 /sbin/launchd
+  412 /usr/sbin/mDNSResponder
+ 1503 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/131.0.6778.86/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper
+60412 /Users/example/.local/share/claude/versions/2.1.158
+ 9001 /opt/example/bin/not in nettop

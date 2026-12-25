@@ -10,7 +10,7 @@ const to = (addr, port) => result.connections.find(c => c.remoteAddr === addr &&
 test('the commands are netstat and tasklist with fixed arguments', () => {
   assert.deepEqual(commands, [
     { file: 'netstat', args: ['-ano'] },
-    { file: 'tasklist', args: ['/fo', 'csv', '/nh'] },
+    { file: 'tasklist', args: ['/fo', 'csv', '/nh'], optional: true },
   ])
 })
 

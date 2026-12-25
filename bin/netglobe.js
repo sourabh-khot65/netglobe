@@ -56,7 +56,7 @@ const names = flags.names ? createNames() : null
 const collector = createCollector()
 const pages = new Set()
 
-// Adds what the collector does not know: place, name and our own position.
+// Adds what the collector does not know: place, owner, name and our own position.
 function complete(sample) {
   return {
     ts: sample.ts,
@@ -66,10 +66,13 @@ function complete(sample) {
     listening: sample.listening,
     connections: sample.connections.map(c => {
       const located = c.scope === 'public' // nothing else has a place, and nothing else is sent to DNS
+      const owner = located ? geo.org(c.remoteAddr) : null
       return {
         ...c,
         hostname: located && names ? names.lookup(c.remoteAddr) : null,
         geo: located ? geo.lookup(c.remoteAddr) : null,
+        org: owner?.org ?? null,
+        asn: owner?.asn ?? null,
       }
     }),
   }

@@ -41,7 +41,8 @@ export function createCollector({ platform = process.platform, run = exec, inter
   const snapshot = () => ({ ts: now(), platform, status: { ...status }, listening, connections })
 
   async function sample() {
-    const outputs = await Promise.all(system.commands.map(c => run(c.file, c.args)))
+    // An optional command only adds detail (app names): its failure must not cost the sample.
+    const outputs = await Promise.all(system.commands.map(c => (c.optional ? run(c.file, c.args).catch(() => '') : run(c.file, c.args))))
     const parsed = system.parse(outputs)
     const at = now()
     const seconds = (at - seenAt) / 1000

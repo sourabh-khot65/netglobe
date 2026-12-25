@@ -1,14 +1,38 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { commands, parse } from '../src/collectors/darwin.js'
+import { appName, commands, parse } from '../src/collectors/darwin.js'
 
 const fixture = readFileSync(new URL('./fixtures/darwin-nettop.csv', import.meta.url), 'utf8')
 const result = parse([fixture])
 const to = (addr, port) => result.connections.find(c => c.remoteAddr === addr && c.remotePort === port)
 
-test('the command is nettop with fixed arguments', () => {
-  assert.deepEqual(commands, [{ file: 'nettop', args: ['-L', '1', '-n', '-x', '-J', 'bytes_in,bytes_out,state'] }])
+test('the commands are nettop and ps with fixed arguments, and ps never asks for arguments', () => {
+  assert.deepEqual(commands, [
+    { file: 'nettop', args: ['-L', '1', '-n', '-x', '-J', 'bytes_in,bytes_out,state'] },
+    { file: 'ps', args: ['-axo', 'pid=,comm='], optional: true },
+  ])
+})
+
+test('appName turns the path of a program into the name people know it by', () => {
+  const table = {
+    '/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/131/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper': 'Google Chrome',
+    '/usr/sbin/mDNSResponder': 'mDNSResponder',
+    '/Users/x/.local/share/claude/versions/2.1.355': 'claude',
+    '/Applications/Visual Studio Code.app/Contents/MacOS/Electron': 'Visual Studio Code',
+    '/opt/my tools/bin/sync daemon': 'sync daemon',
+    '/opt/node/current/bin/22.1.0': 'node',
+    'kernel_task': 'kernel_task',
+    '1.2.3': '1.2.3', // nothing better to offer
+  }
+  for (const [path, name] of Object.entries(table)) assert.equal(appName(path), name, path)
+})
+
+test('ps output maps pids to full app names, and a pid it does not list keeps nettop\'s name', () => {
+  const ps = readFileSync(new URL('./fixtures/darwin-ps.txt', import.meta.url), 'utf8')
+  const named = parse([fixture, ps]).connections
+  assert.deepEqual([...new Set(named.map(c => `${c.process}/${c.pid}`))], ['Google Chrome/1503', 'claude/60412', 'my app, v2/777'])
+  assert.deepEqual(named.map(c => c.id), result.connections.map(c => c.id))
 })
 
 test('the fixture gives its connections', () => {
@@ -36,6 +60,15 @@ test('ids are proto|local|remote|pid and unique', () => {
 test('process names with dots, spaces and commas keep the full name and pid', () => {
   assert.deepEqual([to('192.0.2.77', 443).process, to('192.0.2.77', 443).pid], ['2.1.158', 60412])
   assert.deepEqual([to('10.0.0.1', 53).process, to('10.0.0.1', 53).pid], ['my app, v2', 777])
+})
+
+test('a title a program gave itself is not its name: nettop\'s is kept', () => {
+  const name = comm => parse([`ruby.5,,0,0,\ntcp4 10.0.0.2:5000<->203.0.113.1:443,Established,1,1,\n`, `    5 ${comm}\n`]).connections[0].process
+  assert.equal(name('/opt/example/bin/jekyll serve --livereload'), 'ruby')
+  assert.equal(name('/Users/example/.ssh/ruby.sock [mux]'), 'ruby')
+  assert.equal(name('ruby: worker for example-project'), 'ruby')
+  assert.equal(name('/opt/example/bin/ruby'), 'ruby')
+  assert.equal(name('rake'), 'rake') // started through a link with another name
 })
 
 test('IPv6 addr.port is split at the last dot', () => {

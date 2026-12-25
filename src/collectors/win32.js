@@ -3,7 +3,7 @@ import { add } from './record.js'
 export const bytes = 'none'
 export const commands = [
   { file: 'netstat', args: ['-ano'] },
-  { file: 'tasklist', args: ['/fo', 'csv', '/nh'] },
+  { file: 'tasklist', args: ['/fo', 'csv', '/nh'], optional: true },
 ]
 
 export function parse([netstat = '', tasklist = '']) {

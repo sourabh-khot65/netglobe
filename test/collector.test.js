@@ -6,10 +6,13 @@ import { createCollector } from '../src/collector.js'
 const nettop = (bytesIn, bytesOut) =>
   `,state,bytes_in,bytes_out,\napp.7,,0,0,\ntcp4 10.0.0.2:5000<->203.0.113.1:443,Established,${bytesIn},${bytesOut},\n`
 
+// The darwin collector also runs ps for app names; these tests script nettop only.
+const nettopOnly = run => async file => (file === 'ps' ? '' : run(file))
+
 // Runs a collector on a hand-moved clock until `until(snapshots)` is true.
 async function collect(options, until) {
   const snapshots = []
-  const collector = createCollector({ platform: 'darwin', intervalMs: 2, ...options })
+  const collector = createCollector({ platform: 'darwin', intervalMs: 2, ...options, run: nettopOnly(options.run) })
   await new Promise(done => {
     collector.on('snapshot', s => {
       snapshots.push(s)
@@ -58,6 +61,23 @@ test('a failing run keeps the old connections as stale and is not retried inside
     assert.deepEqual(s.status, { collector: 'error', message: 'nettop was not found on this system', stale: true, skippedLines: 0, bytes: 'all' })
     assert.deepEqual(s.connections, good.connections)
   }
+})
+
+test('an optional command that fails costs its detail, not the sample', async () => {
+  const collector = createCollector({
+    platform: 'darwin',
+    run: async file => {
+      if (file === 'ps') throw new Error('ps failed: operation not permitted')
+      return nettop(1, 1)
+    },
+  })
+  const first = await new Promise(done => {
+    collector.on('snapshot', done)
+    collector.start()
+  })
+  collector.stop()
+  assert.equal(first.status.collector, 'ok')
+  assert.deepEqual(first.connections.map(c => c.process), ['app'])
 })
 
 test('the backoff ends and the collector recovers by itself', async () => {
