@@ -11,11 +11,11 @@ far end located and drawn live on a globe.
 npx netglobe
 ```
 
-![The dashboard: totals across the top, the globe in the middle, connections grouped by app on the right](https://raw.githubusercontent.com/sourabh-khot65/netglobe/main/docs/dashboard.png)
+![The dashboard: totals across the top, the globe in the middle, connections grouped by app on the right](https://raw.githubusercontent.com/sourabh-khot65/netglobe/main/docs/demo.gif)
 
 No root, no packet capture, no account, no API key. Node 20 or newer. The
 first run downloads two databases (about 64 MB); after that it works offline.
-The picture shows made-up traffic.
+The recording shows made-up traffic.
 
 ## Why
 
